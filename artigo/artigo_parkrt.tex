@@ -1,0 +1,1170 @@
+% !TEX TS-program = pdflatex
+% !BIB TS-program = bibtex
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{graphicx,url}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+\sloppy
+\raggedbottom
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+
+\definecolor{parkBlue}{RGB}{24,90,157}
+\definecolor{parkGreen}{RGB}{27,138,75}
+\definecolor{parkRed}{RGB}{192,57,43}
+\definecolor{parkAmber}{RGB}{214,137,16}
+\definecolor{parkGray}{RGB}{90,104,120}
+\definecolor{parkLight}{RGB}{244,247,251}
+
+\title{ParkRT: Monitoramento de Vagas de Estacionamento\\em Tempo Real com Intel Galileo Gen 2 e FreeRTOS}
+
+\author{Matheus Bueno Silva Rios (21.1.1078)\inst{1},\\
+  Pedro Henrique Carvalho Martins (21.2.1240)\inst{1},\\
+  Raphael Gandra dos Reis (21.1.1901)\inst{1},
+  Rodrigo Max Tavares (20.2.1084)\inst{1},\\
+  Sávio Augusto Gonçalves Barbosa (21.1.1044)\inst{1}}
+
+\address{Departamento de Engenharia de Controle e Automação (DECAT) -- Escola de Minas\\
+  Universidade Federal de Ouro Preto (UFOP) -- Ouro Preto -- MG -- Brasil
+  \email{\{matheus.rios, pedro.martins, raphael.reis,}
+  \email{rodrigo.tavares, savio.barbosa\}@aluno.ufop.edu.br}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{center}
+  \textbf{Artigo Final -- BCC722: Programação de Sistemas de Tempo Real}\\
+  \textbf{Tema:} Sistemas de tempo real em cidades inteligentes\\
+  \small\textbf{Código-fonte:} \texttt{[INSERIR LINK DO GITHUB]} \quad|\quad
+  \textbf{Vídeo:} \texttt{[INSERIR LINK DO YOUTUBE (<= 3 min)]}
+\end{center}
+
+\begin{abstract}
+  Finding a free parking space is a daily issue at UFOP and in Ouro Preto.
+  This paper presents ParkRT, a mall-style real-time parking guidance
+  prototype built on an Intel Galileo Gen 2 board running bare-metal
+  FreeRTOS V11.3.3. Ultrasonic sensors monitor two spaces, LEDs signal
+  occupancy, an entrance infrared sensor triggers space suggestion and
+  reservation, a soft-I2C LCD displays availability, and a bare-metal
+  Ethernet UDP driver feeds a web/mobile application. Compared fairly
+  against an equivalent sequential loop (146 bench arrivals), FreeRTOS
+  reduced worst-case entrance LED latency by 1,890$\times$ (16~$\mu$s vs.\
+  30.24~ms) and sensor-cycle jitter by 5,677$\times$ (13~$\mu$s vs.\
+  73.80~ms), with zero misses of the 50~ms entrance deadline.
+\end{abstract}
+
+\begin{resumo}
+  Encontrar vaga livre é um problema diário na UFOP e em Ouro Preto. Este
+  artigo apresenta o ParkRT, protótipo de orientação de vagas no modelo de
+  \textit{shopping}, na placa Intel Galileo Gen 2 com FreeRTOS V11.3.3
+  \textit{bare-metal}. Sensores ultrassônicos monitoram duas vagas, LEDs
+  indicam ocupação, um sensor infravermelho na entrada dispara reserva de vaga,
+  um LCD via soft-I2C exibe o total livre e um \textit{driver} Ethernet UDP
+  \textit{bare-metal} alimenta um aplicativo \textit{web}/celular. Frente a um
+  laço sequencial equivalente (146 chegadas), o FreeRTOS reduziu o pior caso do
+  LED de entrada em 1.890$\times$ (16~$\mu$s contra 30,24~ms) e o
+  \textit{jitter} em 5.677$\times$ (13~$\mu$s contra 73,80~ms), com zero
+  violações do prazo de 50~ms.
+\end{resumo}
+
+% =====================================================================
+\section{Introdução}
+\label{sec:intro}
+
+O crescimento contínuo da frota urbana transforma a busca por vagas de
+estacionamento em um gargalo diário: motoristas circulam em baixa velocidade
+à procura de um espaço disponível, elevando congestionamentos, consumo de
+combustível e emissões poluentes \cite{biyik2021}. No ecossistema das cidades
+inteligentes, sistemas de estacionamento inteligente combinam sensoriamento,
+sistemas embarcados e interfaces de orientação para informar, em tempo real, a
+disponibilidade de vagas e direcionar o motorista até o destino
+\cite{diazogas2020,xiao2023}.
+
+Em Ouro Preto (MG), esse problema é agravado pelas vias estreitas e pela
+topografia acidentada da cidade histórica; nos \textit{campi} da Universidade
+Federal de Ouro Preto (UFOP), é frequente que estudantes, docentes e técnicos
+percorram diversos bolsões de estacionamento antes de encontrar uma vaga
+livre. Um sistema de orientação inspirado nos \textit{shoppings} --- no qual
+cada vaga possui indicação luminosa verde/vermelha, um painel exibe o total de
+vagas disponíveis e a entrada orienta o motorista sem necessidade de cancela
+mecânica --- só cumpre sua função se operar dentro de prazos temporais
+previsíveis. A indicação na entrada deve ocorrer enquanto o veículo ainda se
+encontra diante do painel, e as mudanças de ocupação nas vagas devem propagar-se
+ao contador antes que o motorista seguinte tome sua decisão.
+
+Em uma implementação embarcada baseada em laço sequencial (\textit{superloop}),
+operações bloqueantes como a espera síncrona pelo eco de um sensor
+ultrassônico (que pode alcançar dezenas de milissegundos quando não há
+obstáculo ao alcance) ou a atualização de um \textit{display} LCD atrasam o
+atendimento de eventos esporádicos na entrada e introduzem variação severa
+(\textit{jitter}) no período de varredura dos sensores. Em um sistema
+operacional de tempo real (RTOS), tarefas de maior prioridade podem preemptar
+a aquisição ultrassônica no momento em que o evento ocorre; entretanto, os
+ganhos concretos no pior caso, os custos em memória e os gargalos residuais de
+E/S precisam ser medidos empiricamente no \textit{hardware} real, e não apenas
+presumidos.
+
+Na literatura recente, revisões sistemáticas catalogam arquiteturas de
+estacionamento inteligente, tecnologias de detecção e predição de ocupação
+\cite{diazogas2020,biyik2021,xiao2023}. Propostas práticas exploram visão
+computacional \cite{chen2020,elomiya2023}, computação em névoa e nuvem
+\cite{balfaqih2021,aditya2023}, aprendizado de máquina \cite{alymani2025},
+reconhecimento de placas \cite{elfaki2023}, redes LoRa \cite{messina2025} e
+protótipos de baixo custo com microcontroladores
+\cite{allbadi2021,veeramanickam2022,subathra2023,jabbar2021}. Contudo, entre
+os protótipos embarcados analisados, nenhum avalia o uso de um RTOS para
+garantir prazos fim a fim locais nem compara empiricamente um RTOS a um laço
+sequencial equivalente no mesmo \textit{hardware}. Estudos que avaliam o
+FreeRTOS em plataformas compatíveis com Arduino, como \cite{alazhari2025},
+baseiam-se em \textit{benchmarks} sintéticos sem sensores, atuadores ou
+eventos esporádicos reais.
+
+Este artigo apresenta o projeto, a implementação completa em
+\textit{hardware} real e a avaliação experimental do \textbf{ParkRT}, um
+protótipo de orientação de vagas desenvolvido sobre a placa \textbf{Intel
+Galileo Gen 2} (processador Intel Quark X1000 x86 a 400~MHz) executando o
+\textbf{FreeRTOS V11.3.3} diretamente em modo \textit{bare-metal} (sem Linux),
+carregado via GRUB a partir de cartão microSD. As principais contribuições do
+trabalho são:
+
+\begin{enumerate}
+  \item \textbf{Especificação de prazos fim a fim e arquitetura preemptiva:}
+    definição justificada dos prazos de entrada ($D_E = 50$~ms para o LED e
+    $D_{E,\text{LCD}} = 100$~ms para o LCD) e de atualização do painel
+    ($D_P = 1{,}2$~s), atendidos por cinco tarefas com prioridades inversas aos
+    prazos, estado compartilhado protegido por \textit{mutex} com herança de
+    prioridade, filtro de confirmação $N=3$, detecção de falha de sensor e
+    mecanismo de reserva temporária de vaga.
+  \item \textbf{Engenharia \textit{bare-metal} na Intel Galileo Gen 2:}
+    resolução do conflito do barramento I2C interno (\texttt{0x27}) sem solda
+    por meio de um \textit{driver} I2C em \textit{software} nos pinos nativos
+    \texttt{D11}/\texttt{D12}, correção documentada de dois defeitos críticos
+    na BSP oficial da Intel (2015) e desenvolvimento de um \textit{driver}
+    \textbf{Ethernet UDP \textit{bare-metal}} para o controlador Synopsys GMAC
+    do Quark X1000 (\texttt{PCI 00:14.6}), integrando a placa em tempo real a
+    um aplicativo \textit{web}/celular em JavaScript e à coleta remota dos
+    experimentos sem necessidade de cabo conversor USB-Serial (FTDI).
+  \item \textbf{Comparação empírica justa entre FreeRTOS e laço sequencial:}
+    avaliação em condições idênticas de \textit{hardware}, \textit{drivers},
+    filtros, tempo limite de eco (30~ms) e instrumentação por contador de
+    ciclos \texttt{RDTSC} (resolução submicrossegundo), abrangendo 146 chegadas
+    reais em bancada (65 no FreeRTOS e 81 no \textit{superloop}), 3.245 ciclos
+    de sensores, ensaio de falha física de sensor e perfil completo de memória.
+  \item \textbf{Reprodutibilidade aberta:} disponibilização do código-fonte
+    completo (firmwares FreeRTOS e \textit{superloop}, \textit{scripts} de
+    compilação nativa, ponte Ethernet/\textit{web} e dados brutos CSV) em
+    repositório público no GitHub e demonstração em vídeo no YouTube.
+\end{enumerate}
+
+O restante do artigo está organizado da seguinte forma: a
+Seção~\ref{sec:fundamentacao} apresenta a fundamentação teórica e revisa os
+trabalhos relacionados; a Seção~\ref{sec:arquitetura} detalha o
+\textit{hardware}, os prazos, a arquitetura de tarefas e os \textit{drivers}
+\textit{bare-metal} desenvolvidos; a Seção~\ref{sec:metodologia} descreve os
+cinco protocolos experimentais (E1 a E5); a Seção~\ref{sec:resultados}
+apresenta e discute os resultados empíricos e as ameaças à validade; e a
+Seção~\ref{sec:conclusao} encerra o artigo com conclusões e trabalhos futuros.
+
+% =====================================================================
+\section{Fundamentação Teórica e Trabalhos Relacionados}
+\label{sec:fundamentacao}
+
+\subsection{Sistemas de Tempo Real e FreeRTOS}
+
+Um sistema de tempo real caracteriza-se pelo fato de sua correção depender
+tanto da exatidão lógica do resultado quanto do instante em que ele é
+produzido \cite{buttazzo2011}. As tarefas podem ser periódicas (ativadas em
+intervalos regulares $T_i$) ou esporádicas (ativadas por eventos externos com
+tempo mínimo entre chegadas), possuindo prazos (\textit{deadlines})
+classificados como \textit{hard} (cuja violação provoca falha catastrófica) ou
+\textit{soft} (cuja violação degrada a qualidade de serviço sem dano físico).
+No ParkRT, a indicação de entrada e a atualização do painel são requisitos
+\textit{soft} com prazos quantificados; uma violação não causa colisão física,
+mas induz o motorista a agir com informação desatualizada.
+
+O \textbf{FreeRTOS} é um núcleo de tempo real de código aberto com escalonador
+preemptivo baseado em prioridades fixas e política \textit{round-robin} entre
+tarefas de mesma prioridade \cite{barry2016}. Dentre suas primitivas,
+destacam-se: \texttt{vTaskDelayUntil()}, que implementa ativação periódica de
+baixo \textit{jitter} por referência absoluta de \textit{ticks}; semáforos
+binários sinalizados a partir de rotinas de interrupção via
+\texttt{xSemaphoreGiveFromISR()}; filas (\textit{queues}) para comunicação
+assíncrona; e \textit{mutexes} com \textbf{herança de prioridade}, que elevam
+temporariamente a prioridade de uma tarefa detentora do recurso quando uma
+tarefa mais prioritária bloqueia à sua espera, limitando a inversão de
+prioridade \cite{buttazzo2011,barry2016}. Para instrumentação de memória em
+tempo de execução, o alocador \texttt{heap\_4} fornece
+\texttt{xPortGetFreeHeapSize()} e \texttt{xPortGetMinimumEverFreeHeapSize()},
+enquanto \texttt{uxTaskGetStackHighWaterMark()} informa a menor folga de pilha
+já atingida por cada tarefa.
+
+\subsection{Intel Galileo Gen 2 e Execução \textit{Bare-Metal}}
+
+A Intel Galileo Gen 2 é uma placa compatível com o leiaute de pinos do Arduino
+Uno R3 baseada no SoC Intel Quark X1000: núcleo x86 de 32 bits (arquitetura
+Pentium/IA-32) a 400~MHz, 512~KB de SRAM integrada, 256~MB de RAM DDR3, 8~MB
+de \textit{flash} SPI, leitor microSD e interface Ethernet 10/100~Mbps via
+controlador PCI Synopsys DesignWare GMAC (\texttt{VID 0x8086}, \texttt{DID
+0x0937}) \cite{intelgalileo2014,intelquark2014}. Os pinos digitais operam em
+3,3~V ou 5~V (selecionável por \textit{jumper} \texttt{IOREF}), permitindo
+interface direta com sensores HC-SR04 de 5~V.
+
+Um aspecto arquitetural crítico da Galileo Gen 2 é o roteamento de pinos:
+embora diversos pinos digitais alcancem GPIOs nativos do Quark X1000 (grupos
+\textit{Legacy Core}, \textit{Legacy Resume/SUS} e \textit{IOH GPIO}), os
+multiplexadores de função, habilitadores de saída (\textit{output enable}) e
+resistores de \textit{pull-up} são controlados por expansores I2C internos
+(\texttt{PCAL9535A} nos endereços \texttt{0x25}, \texttt{0x26} e \texttt{0x27},
+além do controlador PWM \texttt{PCA9685} em \texttt{0x47}) \cite{intelgalileo2014}.
+Por padrão de fábrica, a placa executa Linux (Yocto) e \textit{sketches}
+Arduino rodam como processos em espaço de usuário sobre \texttt{sysfs}, sem
+garantias de tempo real. Neste projeto, utiliza-se o porte oficial do FreeRTOS
+para a arquitetura \texttt{IA32\_flat} \cite{freertosgalileo}, atualizado para
+o núcleo \textbf{FreeRTOS V11.3.3} e inicializado diretamente pelo carregador
+GRUB (protocolo Multiboot) a partir do cartão microSD, eliminando o Linux e
+expondo acesso direto aos registradores de GPIO, temporizador APIC local
+(\textit{tick} de 1~ms), contador \texttt{RDTSC} (400~MHz) e controlador
+Ethernet PCI.
+
+\subsection{Trabalhos Relacionados}
+\label{sec:relacionados}
+
+\textbf{Revisões da literatura.} \cite{diazogas2020} propõem uma taxonomia de
+sistemas de estacionamento inteligente abrangendo detecção de veículos e
+algoritmos de orientação; \cite{biyik2021} analisam a arquitetura técnica e o
+impacto urbano na redução de emissões; e \cite{xiao2023} revisam métodos de
+predição de vagas em cidades inteligentes. Em comum, essas revisões empregam o
+termo ``tempo real'' no sentido de atualização de serviços ao usuário final,
+sem abordar o escalonamento do \textit{firmware} embarcado ou prazos locais no
+nó sensor.
+
+\textbf{Soluções por visão computacional.} \cite{chen2020} empregam uma Jetson
+TX2 executando YOLOv3-MobileNetV2 para detectar ocupação em vias públicas e
+relatam processamento de aproximadamente 41~ms por quadro (vazão do detector,
+e não latência fim a fim até a sinalização local). \cite{elomiya2023} combinam
+câmeras de vigilância, OpenCV e lógica \textit{fuzzy} no \textit{campus} da
+Universidade de Pardubice com 92\% de acurácia. Tais sistemas cobrem múltiplas
+vagas por câmera, mas requerem GPU/PC, iluminação favorável e sistemas
+operacionais de propósito geral, sem análise de prazos determinísticos.
+
+\textbf{Arquiteturas em névoa, nuvem e IoT.} \cite{balfaqih2021} avaliam uma
+arquitetura em camadas (sensores, névoa e nuvem) demonstrando redução de 16\% a
+46\% no tempo de chegada do motorista à vaga. \cite{aditya2023} e
+\cite{alymani2025} integram sensores a nuvem e aprendizado de máquina para
+reserva e controle de acesso, enquanto \cite{messina2025} caracterizam um
+protocolo leve sobre LoRa em nós ESP32 focando latência de rede. Embora
+ofereçam recursos ausentes no ParkRT (predição, reserva remota e longo
+alcance), a latência reportada refere-se à rede ou ao usuário, sem caracterizar
+o escalonamento local de aquisição e reação.
+
+\textbf{Protótipos com microcontrolador ou computador embarcado.}
+\cite{allbadi2021} constroem uma maquete com Arduino Mega 2560, sensores IR,
+ultrassônicos e RFID com avaliação puramente funcional. \cite{veeramanickam2022}
+utilizam Arduino Uno em ambiente universitário com escalonamento FCFS aplicado
+à \textit{alocação de vagas} aos motoristas (e não às tarefas do
+\textit{firmware}). \cite{subathra2023} desenvolvem auxílio de manobra com
+Arduino Uno e ultrassom, sem métricas temporais. \cite{jabbar2021} propõem o
+IoT-PiPMS em Raspberry Pi 4 sobre Linux com servidor Blynk, e \cite{elfaki2023}
+combinam alocação dinâmica com reconhecimento de placas, relatando atrasos de
+transmissão ($\approx$3,2~s) e processamento ($\approx$1,1~s). Nenhum desses
+trabalhos utiliza RTOS para garantir prazos locais nem compara estratégias de
+organização do \textit{firmware}.
+
+\textbf{FreeRTOS em plataformas compatíveis com Arduino.} \cite{alazhari2025}
+representam o trabalho mais próximo sob a ótica de RTOS, avaliando
+empiricamente o FreeRTOS no Arduino Uno quanto à capacidade de tarefas, uso de
+pilha e sobrecarga do escalonador. Todavia, o estudo limita-se a
+\textit{benchmarks} sintéticos, sem aplicação física, sensores bloqueantes,
+comparação com laço sequencial ou validação em campo.
+
+A Tabela~\ref{tab:comparacao} sintetiza os 12 trabalhos práticos analisados em
+contraste com o ParkRT. A delimitação da contribuição é explícita: o ParkRT não
+propõe novo algoritmo de visão, predição ou protocolo IoT, concentrando-se na
+engenharia de tempo real do nó embarcado e na comparação empírica justa entre
+FreeRTOS e laço sequencial.
+
+\begin{table}[H]
+\centering
+\caption{Comparação entre trabalhos práticos relacionados e o ParkRT.}
+\label{tab:comparacao}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\textwidth}{P{3.35cm} P{1.85cm} P{1.85cm} P{1.75cm} Y}
+\toprule
+\textbf{Trabalho} & \textbf{Plataforma} & \textbf{Detecção} & \textbf{SO / RTOS} & \textbf{Métricas temporais} \\
+\midrule
+\cite{chen2020}          & Jetson TX2            & Câmera (YOLOv3)          & SO propósito geral & Outra definição: inferência por imagem ($\approx$41~ms) \\
+\cite{elomiya2023}       & PC + câmeras          & Câmera + \textit{fuzzy}  & SO propósito geral & Não relatadas (acurácia de 92\%) \\
+\cite{balfaqih2021}      & Nós IoT + névoa/nuvem & Sensores por vaga        & Não mencionado     & Outra definição: tempo do motorista até a vaga \\
+\cite{aditya2023}        & Nós IoT + nuvem       & Sensores por vaga        & Não mencionado     & Não relatadas \\
+\cite{alymani2025}       & Nós IoT + AM          & Sensores por vaga        & Não mencionado     & Não relatadas (foco em acurácia) \\
+\cite{messina2025}       & ESP32 + LoRa          & Sensores por vaga        & Não mencionado     & Outra definição: latência de rede LoRa \\
+\cite{allbadi2021}       & Arduino Mega          & IR + ultrassom + RFID    & Não mencionado     & Não relatadas \\
+\cite{veeramanickam2022} & Arduino Uno           & PIR + ultrassom          & Não mencionado     & Não relatadas (FCFS na atribuição de vagas) \\
+\cite{subathra2023}      & Arduino Uno           & Ultrassom                & Não mencionado     & Não relatadas \\
+\cite{jabbar2021}        & Raspberry Pi 4        & Ultrassom + câmera       & SO propósito geral & Não relatadas \\
+\cite{elfaki2023}        & Raspberry Pi + nuvem  & Sensores + placas        & SO propósito geral & Outra definição: transmissão ($\approx$3,2~s) e LPR ($\approx$1,1~s) \\
+\cite{alazhari2025}      & Arduino Uno           & -- (sem aplicação)       & FreeRTOS           & Outra definição: \textit{benchmarks} sintéticos do núcleo \\
+\textbf{ParkRT}          & Intel Galileo Gen 2   & Ultrassom + IR (entrada) & FreeRTOS vs.\ \textit{superloop} & \textbf{Prazos fim a fim: máx., P95/P99, média, violações, \textit{jitter} e memória} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================
+\section{Arquitetura de Hardware e Software do ParkRT}
+\label{sec:arquitetura}
+
+\subsection{Protótipo Físico, Pinagem e Resolução do Conflito I2C}
+\label{sec:hardware}
+
+O protótipo físico segue o modelo de orientação de \textit{shoppings} (sem
+cancela mecânica) para duas vagas monitoradas: dois sensores ultrassônicos
+HC-SR04 (um por vaga), quatro LEDs externos com resistores limitadores de
+330~$\Omega$ (verde e vermelho por vaga), um sensor infravermelho digital de
+obstáculo na entrada, o LED integrado da placa (\texttt{D13}) como sinal
+imediato de entrada, um \textit{display} LCD 16$\times$2 com mochila I2C
+\texttt{PCF8574T} e a porta Ethernet RJ45 nativa da placa. A alimentação
+utiliza fonte regulada de 12~V no conector \textit{barrel} (ou bateria 12~V no
+ensaio de campo), com \texttt{IOREF} em 5~V.
+
+Durante a integração em bancada identificou-se um conflito físico importante da
+Intel Galileo Gen 2: o barramento I2C interno (\texttt{A4}/\texttt{A5}) já
+hospeda nove dispositivos internos, incluindo o expansor \texttt{PCAL9535A} no
+endereço \texttt{0x27} --- exatamente o endereço padrão de fábrica do módulo
+\texttt{PCF8574T} do LCD. Em vez de exigir solda no \textit{jumper} \texttt{A2}
+da placa do LCD ou disputar o barramento I2C compartilhado com os expansores de
+GPIO, projetou-se um \textbf{barramento I2C isolado em \textit{software}} nos
+pinos nativos \texttt{D11} (SDA, com resistor série de 330~$\Omega$ para
+limitação segura de corrente durante o pulso de ACK) e \texttt{D12} (SCL). Essa
+decisão elimina completamente qualquer contenção de barramento ($B_{\text{I2C}}
+= 0$) entre o LCD e os expansores internos da Galileo, dispensando modificações
+permanentes no módulo do LCD.
+
+Além disso, todos os sinais críticos de tempo --- sensor IR de entrada
+(\texttt{D2}), LED de entrada (\texttt{D13}), sinais \texttt{ECHO} e
+\texttt{TRIG} dos HC-SR04 (\texttt{D3}, \texttt{D4}, \texttt{D5}, \texttt{D10})
+e linhas do LCD (\texttt{D11}, \texttt{D12}) --- foram mapeados exclusivamente
+em \textbf{GPIOs nativos do Quark X1000} (acessados em $\approx$150~ns via
+MMIO/porta de E/S), deixando no expansor I2C \texttt{EXP1} apenas os LEDs
+estáticos da Vaga~1 (\texttt{D7}/\texttt{D8}). A Tabela~\ref{tab:pinagem}
+resume o mapeamento validado em \textit{hardware}.
+
+\begin{table}[H]
+\centering
+\caption{Mapeamento físico validado na Intel Galileo Gen 2 (\texttt{IOREF} = 5~V).}
+\label{tab:pinagem}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{C{1.1cm} P{3.3cm} P{3.1cm} Y}
+\toprule
+\textbf{Pino} & \textbf{Componente / Sinal} & \textbf{GPIO Quark / Expansor} & \textbf{Observações de projeto} \\
+\midrule
+\texttt{D2}  & Sensor IR entrada (\texttt{OUT}) & IOH GPIO bit 5 (nativo) & Nível \texttt{LOW} = obstáculo; lido na ISR de 1~ms \\
+\texttt{D3}  & Vaga 1 HC-SR04 \texttt{ECHO}     & IOH GPIO bit 6 (nativo) & Medição de pulso com limite de 30~ms \\
+\texttt{D4}  & Vaga 1 HC-SR04 \texttt{TRIG}     & Legacy SUS bit 4 (nativo) & Pulso de disparo de 10~$\mu$s \\
+\texttt{D5}  & Vaga 2 HC-SR04 \texttt{ECHO}     & Legacy CORE bit 0 (nativo) & Medição de pulso com limite de 30~ms \\
+\texttt{D6}  & Vaga 2 LED vermelho              & Legacy CORE bit 1 (nativo) & Resistor série 330~$\Omega$ \\
+\texttt{D7}  & Vaga 1 LED verde                 & \texttt{EXP1 (0x26)} bit 6 & Resistor série 330~$\Omega$; acesso via I2C interno \\
+\texttt{D8}  & Vaga 1 LED vermelho              & \texttt{EXP1 (0x26)} bit 8 & Resistor série 330~$\Omega$; acesso via I2C interno \\
+\texttt{D9}  & Vaga 2 LED verde                 & Legacy SUS bit 2 (nativo) & Resistor série 330~$\Omega$ \\
+\texttt{D10} & Vaga 2 HC-SR04 \texttt{TRIG}     & IOH GPIO bit 2 (nativo) & Pulso de disparo de 10~$\mu$s \\
+\texttt{D11} & LCD 16$\times$2 \texttt{SDA}     & Legacy SUS bit 3 (nativo) & Soft-I2C isolado + resistor série 330~$\Omega$ \\
+\texttt{D12} & LCD 16$\times$2 \texttt{SCL}     & IOH GPIO bit 7 (nativo) & Soft-I2C isolado (\texttt{0x27}, sem solda) \\
+\texttt{D13} & LED de entrada (integrado)       & Legacy SUS bit 5 (nativo) & Reação primária $D_E = 50$~ms (aceso = há vaga) \\
+\texttt{RJ45}& Ethernet 10/100~Mbps             & PCI \texttt{00:14.6} (GMAC) & Telemetria UDP \texttt{:5005} e comandos \texttt{:5006} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Requisitos Temporais e Prazos Fim a Fim}
+\label{sec:prazos}
+
+Foram especificados dois prazos fim a fim que orientam o projeto das tarefas e
+a avaliação experimental:
+
+\textbf{Prazo de entrada ($D_E$ e $D_{E,\text{LCD}}$).} Mede-se do instante em
+que a borda de chegada no sensor infravermelho (\texttt{D2}) é capturada até a
+escrita no GPIO nativo do LED de entrada (\texttt{D13}), definindo-se
+$D_E = 50$~ms. Com base no limiar clássico de percepção imediata em interfaces
+humano-computador de $\approx$100~ms \cite{miller1968}, reserva-se metade do
+orçamento à reação luminosa primária e define-se $D_{E,\text{LCD}} = 100$~ms
+como meta secundária para a conclusão da mensagem textual no LCD (``Vaga~$k$
+livre'' ou ``LOTADO''). Um veículo a 10~km/h percorre apenas 0,28~m em 100~ms,
+permanecendo diante do indicador.
+
+\textbf{Prazo de atualização do painel ($D_P$).} Mede-se do instante em que a
+ocupação real da vaga cruza o limiar de distância até o término da escrita do
+novo total de vagas no LCD. O limite superior analítico de resposta $R_P$ é
+expresso pela Equação~\ref{eq:prazo}:
+\begin{equation}
+  R_P \le \underbrace{N \cdot T_S}_{\text{amostragem e filtro}}
+  + \underbrace{2\,T_{\text{eco}} + T_{\text{pausa}}}_{\text{aquisição no ciclo}}
+  + \underbrace{B_{\text{I2C}} + C_{\text{LCD}}}_{\text{espera e escrita do LCD}}
+  + J_S,
+  \label{eq:prazo}
+\end{equation}
+em que $T_S = 300$~ms é o período de varredura das vagas, $N = 3$ é o número de
+leituras consecutivas válidas para confirmação (totalizando 900~ms),
+$2\,T_{\text{eco}} = 60$~ms corresponde ao pior caso de tempo limite de 30~ms
+em cada HC-SR04, $T_{\text{pausa}} = 15$~ms é o intervalo acústico entre os
+dois sensores para evitar eco cruzado, $B_{\text{I2C}} = 0$~ms graças ao
+barramento soft-I2C dedicado, $C_{\text{LCD}}$ é o tempo medido de atualização
+de duas linhas do LCD e $J_S$ é o \textit{jitter} de ativação do ciclo de
+sensores. Adota-se $D_P = 1{,}2$~s (compatível com manobras de vários segundos
+e inferior ao limiar de continuidade de 2~s de \cite{miller1968}), sendo a
+Equação~\ref{eq:prazo} recalculada na Seção~\ref{sec:res_e2} com os valores
+empíricos medidos de $C_{\text{LCD}}$ e $J_S$.
+
+\subsection{Arquitetura de Tarefas no FreeRTOS e Comparação Justa}
+\label{sec:tarefas}
+
+A versão oficial do \textit{firmware} (\texttt{ParkRT\_FreeRTOS.elf}) executa
+sobre o FreeRTOS V11.3.3 com \textit{tick} do temporizador APIC local em 1~ms
+(calibrado via HPET) e cinco tarefas com prioridades atribuídas em ordem
+inversa aos seus prazos (Tabela~\ref{tab:tarefas}). A Figura~\ref{fig:arq}
+ilustra a integração entre \textit{hardware}, tarefas, primitivas de
+sincronização e o aplicativo \textit{web}/celular.
+
+\begin{table}[H]
+\centering
+\caption{Tarefas do ParkRT no FreeRTOS V11.3.3, prioridades, pilhas e prazos.}
+\label{tab:tarefas}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\textwidth}{P{1.8cm} P{2.5cm} C{0.8cm} P{1.7cm} Y}
+\toprule
+\textbf{Tarefa} & \textbf{Ativação} & \textbf{Prior.} & \textbf{Prazo} & \textbf{Responsabilidade} \\
+\midrule
+\texttt{Task\-Entrada}  & Esporádica (ISR 1~ms + semáforo binário; \textit{debounce} 2~s) & 4 & $D_E = 50$~ms (LED); 100~ms (LCD) & Toma \texttt{s\_mtxEstado}, decide vaga livre não reservada, grava reserva, aciona \texttt{D13} e acorda \texttt{TaskPainel}. \\
+\texttt{Task\-Sensores} & Periódica 300~ms (\texttt{vTaskDelayUntil}) & 3 & 300~ms (ciclo) & Lê Vaga~1 e Vaga~2 (limite 30~ms cada, pausa 15~ms) fora do \textit{mutex}; aplica filtro $N=3$ e expira reservas sob \textit{mutex}. \\
+\texttt{TaskPainel}   & Fila \texttt{s\_filaPainel} (tempo limite 500~ms) & 2 & $D_P = 1{,}2$~s & Copia estado sob \textit{mutex}, atualiza os 4 LEDs de vaga e as linhas modificadas do LCD (com \textit{cache} de linha). \\
+\texttt{TaskApp}      & Periódica 1~s (\texttt{vTaskDelay}) & 1 & 1~s & Formata JSON do estado atual e envia via Ethernet UDP (\texttt{:5005}) e UART1 (silenciada durante medição). \\
+\texttt{TaskLog}      & Periódica 100~ms (\texttt{vTaskDelay}) & 1 & -- & Recebe comandos via Ethernet UDP (\texttt{:5006}) ou UART1 e descarrega relatórios CSV e memória (E5) fora da medição. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=6mm and 8mm,
+  hw/.style={draw=parkGray, fill=parkLight, rounded corners=2pt, minimum width=2.45cm, minimum height=0.72cm, align=center},
+  task/.style={draw=parkBlue, fill=blue!6, rounded corners=3pt, minimum width=2.75cm, minimum height=0.78cm, align=center, thick},
+  sync/.style={draw=parkAmber, fill=yellow!12, rounded corners=2pt, minimum width=2.35cm, minimum height=0.72cm, align=center, thick},
+  net/.style={draw=parkGreen, fill=green!7, rounded corners=3pt, minimum width=2.65cm, minimum height=0.78cm, align=center, thick},
+  pc/.style={draw=parkGreen!80!black, fill=green!14, rounded corners=3pt, minimum width=4.6cm, minimum height=0.76cm, align=center, thick},
+  arr/.style={-{Latex[length=2mm]}, thick, draw=parkGray},
+  arrb/.style={-{Latex[length=2mm]}, thick, draw=parkBlue},
+  arrg/.style={-{Latex[length=2mm]}, thick, draw=parkGreen!85!black}
+]
+  % Coluna 1: Hardware (esquerda)
+  \node[hw] (ir) {\textbf{Sensor IR (\texttt{D2})}\\ISR Tick 1~ms};
+  \node[hw, below=7mm of ir] (us) {\textbf{2$\times$ HC-SR04}\\(\texttt{D3/D4, D5/D10})};
+  \node[hw, below=7mm of us] (out) {\textbf{4 LEDs + LCD}\\Soft-I2C \texttt{D11/D12}};
+
+  % Coluna 2: Tarefas criticas/periodicas
+  \node[task, right=10mm of ir] (te) {\textbf{TaskEntrada} (P4)\\LED \texttt{D13} + Reserva};
+  \node[task, right=10mm of us] (ts) {\textbf{TaskSensores} (P3)\\300~ms + Filtro $N$=3};
+  \node[task, right=10mm of out] (tp) {\textbf{TaskPainel} (P2)\\LEDs + LCD \textit{cache}};
+
+  % Coluna 3: Sincronizacao e baixa prioridade
+  \node[sync, right=9mm of te] (mtx) {\textbf{Mutex + Estado}\\(Herança de Prio.)};
+  \node[sync, right=9mm of ts] (q) {\textbf{Fila Painel}\\(\texttt{s\_filaPainel})};
+  \node[task, right=9mm of tp] (ta) {\textbf{TaskApp / TaskLog}\\(P1) JSON + Comandos};
+
+  % Coluna 4 (ainda dentro da Galileo): Driver Ethernet bare-metal
+  \node[net, right=9mm of ta] (eth) {\textbf{Driver Ethernet}\\Quark GMAC UDP\\\texttt{:5005} / \texttt{:5006}};
+
+  % Quadro tracejado da Intel Galileo Gen 2
+  \begin{scope}[on background layer]
+    \node[draw=parkBlue!60, dashed, rounded corners=4pt, inner sep=6pt,
+          fit=(ir) (out) (te) (tp) (mtx) (ta) (eth),
+          label={[font=\scriptsize\bfseries, text=parkBlue]above:Intel Galileo Gen 2 -- Quark X1000 (FreeRTOS V11.3.3 \textit{bare-metal})}] (galileo) {};
+  \end{scope}
+
+  % Fora da placa (no PC / rede local): Ponte Web + Celular
+  \node[pc, below=8mm of eth, xshift=-0.9cm] (web) {\textbf{Ponte PC + Aplicativo Web/Celular}\\HTTP \texttt{:8080} (Wi-Fi/LAN) + Coleta automática CSV};
+
+  % Setas internas (sem cruzamentos sobre caixas)
+  \draw[arrb] (ir) -- node[above, font=\tiny]{Sem. ISR} (te);
+  \draw[arr] (us) -- (ts);
+  \draw[arr] (tp) -- (out);
+  \draw[arrb] (te) -- (mtx);
+  \draw[arrb] (ts.north east) -- (mtx.south west);
+  \draw[arrb] (te.south east) -- (q.north west);
+  \draw[arrb] (ts) -- (q);
+  \draw[arrb] (q.south west) -- (tp.north east);
+  \draw[arrb] (mtx.east) -- ++(4.5mm,0) |- ([yshift=2mm]ta.north east);
+  \draw[arrg, <->] (ta.east) -- (eth.west);
+
+  % Ligacao externa Galileo <-> PC via Cabo Ethernet
+  \draw[arrg, <->, line width=1pt] (eth.south) -- node[right, font=\tiny\bfseries, text=parkGreen!70!black]{Cabo Ethernet (UDP \texttt{:5005}/\texttt{:5006})} (eth.south |- web.north);
+\end{tikzpicture}%
+}
+\caption{Arquitetura de \textit{hardware}, tarefas FreeRTOS, sincronização e telemetria Ethernet UDP do ParkRT.}
+\label{fig:arq}
+\end{figure}
+
+\textbf{Proteção do estado compartilhado e lógica de vagas.} Todo o estado do
+estacionamento reside em uma estrutura \texttt{ParkState} protegida por um
+\textit{mutex} com herança de prioridade (\texttt{s\_mtxEstado}). Cada vaga
+mantém máquina de estados com três valores (\texttt{VAGA\_LIVRE},
+\texttt{VAGA\_OCUPADA}, \texttt{VAGA\_FALHA}), filtro de confirmação de $N=3$
+leituras consecutivas e histerese (no modo maquete: ocupa abaixo de 15~cm e
+libera acima de 17~cm; no modo real da UFOP: ocupa abaixo de 100~cm e libera
+acima de 120~cm). Leituras abaixo de 2~cm (zona morta espúria) ou sem subida do
+sinal \texttt{ECHO} em 2~ms são classificadas como inválidas; cinco leituras
+inválidas consecutivas colocam a vaga em \texttt{VAGA\_FALHA} (piscando ambos
+os LEDs da vaga e sinalizando \texttt{FALHA SENSOR} no aplicativo), com
+recuperação automática após três leituras válidas. A ausência de eco até o
+limite de 30~ms ($\approx$5~m) é tratada como leitura válida de vaga livre.
+
+As seções críticas sob \texttt{s\_mtxEstado} executam apenas cópias e
+atualizações de poucos bytes em RAM, \textbf{sem nenhuma operação de E/S}: a
+aquisição ultrassônica ocorre fora do \textit{mutex}, permitindo que
+\texttt{TaskEntrada} (prioridade 4) preempte imediatamente
+\texttt{TaskSensores} (prioridade 3) durante qualquer leitura ou tempo limite
+de eco. Ao detectar um veículo na entrada, \texttt{TaskEntrada} reserva a vaga
+livre não reservada de menor índice (por 20~s na maquete ou 60~s no modo real),
+incrementa o contador monotônico \texttt{versao}, aciona \texttt{D13} e envia
+notificação à \texttt{s\_filaPainel}. Se o motorista estacionar em outra vaga
+livre, a reserva mais antiga é liberada automaticamente; caso não estacione, a
+reserva expira ao fim do prazo.
+
+\textbf{Versão equivalente em laço sequencial (\textit{superloop}).} Para
+garantir uma comparação metodologicamente justa, compilou-se um segundo binário
+(\texttt{ParkRT\_Superloop.elf}) utilizando exatamente os mesmos módulos
+compartilhados (\texttt{galileo\_pins.c}, \texttt{galileo\_eth.c},
+\texttt{lcd\_softi2c.c} e \texttt{parkrt\_common.c}), a mesma inicialização
+\texttt{CRT\_Init}, o mesmo período de 300~ms, o mesmo filtro $N=3$, o mesmo
+tempo limite de 30~ms e a mesma instrumentação \texttt{RDTSC}. Em vez de
+implementar um laço artificialmente ingênuo, inseriram-se pontos de verificação
+da entrada entre a leitura de cada sensor, durante a pausa acústica de 15~ms e
+após a atualização do painel, representando um \textit{superloop} cooperativo
+bem projetado.
+
+\subsection{Engenharia \textit{Bare-Metal}: Correções da BSP e \textit{Driver} Ethernet UDP}
+\label{sec:engenharia}
+
+A construção do \textit{firmware} nativo em Windows com a cadeia
+\texttt{i686-elf-gcc} (GCC 7.1.0) sobre o porte Intel de 2015 revelou dois
+defeitos relevantes na BSP original e motivou o desenvolvimento do subsistema
+de rede \textit{bare-metal}:
+
+\begin{itemize}
+  \item \textbf{Correção da leitura I2C de expansores (\texttt{GPIO\_I2C.c}):}
+    na função \texttt{ReadMultipleByte()}, o teste de sucesso do registrador de
+    status estava invertido (\texttt{if (Status != 0)} em vez de
+    \texttt{if (Status == 0)}), fazendo com que operações de
+    leitura-modificação-escrita nos expansores \texttt{PCAL9535A}
+    sobrescrevessem os demais pinos da porta e impedissem o funcionamento
+    simultâneo de múltiplos sensores. Corrigiu-se ainda a máscara de
+    desabilitação do controlador I2C e adicionou-se proteção atômica (máscara
+    de interrupções) às rotinas de leitura-modificação-escrita de GPIO.
+  \item \textbf{Suporte a modificadores \texttt{\%lu}/\texttt{\%ld}
+    (\texttt{printf-stdarg.c}):} a implementação \textit{freestanding} de
+    \texttt{sprintf()} da BSP não consumia o especificador de comprimento
+    \texttt{l}, corrompendo valores de 32 bits em JSON e relatórios CSV. O
+    tratamento do modificador \texttt{l} foi incorporado ao analisador de
+    formatos.
+  \item \textbf{\textit{Driver} Ethernet UDP \textit{bare-metal}
+    (\texttt{galileo\_eth.c}):} como a placa em modo \textit{bare-metal} não
+    executa pilha USB Device CDC-ACM sobre a porta Micro USB e dispensa a
+    compra de cabo conversor FTDI, implementou-se um \textit{driver} completo
+    em modo \textit{polling} (sem interrupções PCI, preservando o determinismo)
+    para o controlador Synopsys DWMAC do Quark X1000 (\texttt{PCI 00:14.6},
+    \texttt{VID 0x8086}, \texttt{DID 0x0937}) \cite{intelquark2014}. O
+    \textit{driver} habilita \textit{Memory Space} e \textit{Bus Master},
+    sincroniza velocidade/duplex via MDIO com o PHY físico (com tempo limite
+    curto de 1,2~s para nunca travar o boot quando desconectado em campo),
+    aloca anéis estáticos de descritores DMA aprimorados de 16 bytes (8
+    descritores TX de 512~B e 16 descritores RX de 1.536~B) e encapsula quadros
+    Ethernet II / IPv4 / UDP (\textit{checksum} UDP igual a zero conforme a
+    RFC~768 \cite{postel1980rfc768}) em \textit{broadcast} limitado
+    (\texttt{255.255.255.255}). A telemetria JSON e os relatórios CSV são
+    transmitidos na porta \texttt{5005} em menos de 5~$\mu$s (cerca de
+    2.000$\times$ mais rápido que UART a 115.200~bps), enquanto comandos de
+    controle remoto (\texttt{e}, \texttt{r}, \texttt{m}, \texttt{a},
+    \texttt{+}, \texttt{-}, \texttt{l}) são recebidos na porta \texttt{5006}.
+  \item \textbf{Ponte local e aplicativo \textit{web}/celular:} um serviço
+    nativo em PowerShell (\texttt{ponte\_serial.ps1}, sem dependências externas
+    como Node.js) recebe os datagramas UDP na porta \texttt{5005}, serve o
+    aplicativo responsivo em HTML/JavaScript na porta HTTP \texttt{8080} (para
+    acesso simultâneo no PC e no celular via Wi-Fi), envia comandos
+    \textit{broadcast} em todas as interfaces IPv4 ativas na porta \texttt{5006}
+    e grava automaticamente cada relatório CSV em \texttt{experimentos/}.
+\end{itemize}
+
+% =====================================================================
+\section{Metodologia Experimental}
+\label{sec:metodologia}
+
+A avaliação foi estruturada em cinco experimentos complementares (E1 a E5),
+executados sobre o mesmo protótipo físico da Intel Galileo Gen 2. Todas as
+medições de tempo utilizam o contador de ciclos do processador
+(\texttt{RDTSC} a 400~MHz, convertido diretamente para microssegundos). Durante
+as janelas de medição (ativadas e encerradas pelo comando remoto \texttt{e}), a
+telemetria periódica JSON é completamente silenciada e todas as amostras são
+armazenadas em um vetor estático em RAM (até 256 entradas), sendo descarregadas
+via Ethernet UDP apenas após o término da rodada. Dessa forma, o tráfego de
+rede não interfere nos tempos medidos.
+
+\begin{itemize}
+  \item \textbf{E1 -- Tempo de resposta na entrada e cumprimento de prazos:}
+    execução de duas rodadas em bancada para cada versão do \textit{firmware}
+    (\textbf{FreeRTOS} e \textbf{Superloop}), totalizando \textbf{146 chegadas
+    reais} acionadas no sensor IR (\texttt{D2}) a intervalos de $\approx$2,5 a
+    3~s: Rodada~1 em bancada normal (alternando vagas livres, ocupadas e
+    lotação) e Rodada~2 com os sensores HC-SR04 voltados para espaço aberto
+    para elevar a incidência de ecos longos e tempos limite de 30~ms. Em cada
+    chegada registram-se a latência até o LED \texttt{D13} ($t_{\text{LED}}$),
+    a latência até o término da escrita no LCD ($t_{\text{LCD}}$), a versão do
+    estado, a vaga sugerida e se o evento coincidiu com uma leitura
+    ultrassônica ativa (\texttt{durante\_eco} e \texttt{timeout}).
+  \item \textbf{E2 -- Estabilidade temporal e \textit{jitter} do ciclo de
+    sensores:} medição contínua do erro absoluto de período
+    $|(\Delta t_{\text{ciclo}}) - 300\,\text{ms}|$ ao longo de todos os ciclos
+    de ambas as rodadas (1.857 ciclos no FreeRTOS e 1.388 ciclos no
+    \textit{superloop}), além da contagem total de leituras ultrassônicas,
+    tempos limite e preempções, recalculando a Equação~\ref{eq:prazo}.
+  \item \textbf{E3 -- Concorrência, reservas e tolerância a falhas:} ensaio
+    funcional em tempo real validando (i) duas chegadas consecutivas com
+    reserva sequencial das Vagas~1 e~2 seguida de indicação \texttt{LOTADO};
+    (ii) expiração automática de reserva; e (iii) desconexão física do fio
+    \texttt{ECHO} da Vaga~1 (\texttt{D3}) para verificar transição a
+    \texttt{VAGA\_FALHA} após cinco leituras inválidas (LEDs piscando +
+    \texttt{FALHA SENSOR} no aplicativo) e recuperação automática ao reconectar
+    o cabo.
+  \item \textbf{E4 -- Validação em campo (estacionamento real da UFOP):}
+    protocolo com alimentação por bateria 12~V em modo real (ocupa $< 100$~cm,
+    libera $> 120$~cm, reserva 60~s), avaliando entradas e saídas de veículos
+    reais quanto à taxa de acerto, falsos positivos e falsos negativos frente à
+    verdade de campo anotada manualmente.
+  \item \textbf{E5 -- Consumo de memória e sobrecarga do RTOS:} comparação dos
+    tamanhos estáticos das seções ELF (\texttt{.text}, \texttt{.data},
+    \texttt{.bss}) via \texttt{i686-elf-size} e do consumo dinâmico em execução
+    (\texttt{xPortGetMinimumEverFreeHeapSize} e
+    \texttt{uxTaskGetStackHighWaterMark} no FreeRTOS; pintura de pilha com
+    padrão sentinela \texttt{0xA5A5A5A5} no \textit{superloop}).
+\end{itemize}
+
+% =====================================================================
+\section{Resultados e Discussão}
+\label{sec:resultados}
+
+\subsection{Experimento E1: Latência de Reação na Entrada}
+\label{sec:res_e1}
+
+A Tabela~\ref{tab:e1} apresenta as estatísticas completas de latência de reação
+na entrada obtidas nas quatro rodadas experimentais (65 amostras no FreeRTOS e
+81 amostras no \textit{superloop}). As Figuras~\ref{fig:e1e2_barras}
+e~\ref{fig:e1_serie} ilustram visualmente a diferença de comportamento entre as
+duas arquiteturas.
+
+\begin{table}[H]
+\centering
+\caption{Resultados do Experimento E1 (latência de reação na entrada, em $\mu$s).}
+\label{tab:e1}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabularx}{\textwidth}{P{2.5cm} C{0.6cm} C{0.9cm} C{1.1cm} C{1.1cm} C{0.9cm} C{1.0cm} C{1.0cm} C{1.1cm} C{0.8cm}}
+\toprule
+\textbf{Rodada / Métrica} & \textbf{$N$} & \textbf{Mín.} & \textbf{Média} & \textbf{Desv.\ P.} & \textbf{P50} & \textbf{P95} & \textbf{P99} & \textbf{Máx.} & \textbf{Viol.} \\
+\midrule
+\multicolumn{10}{l}{\textit{Reação primária -- LED de entrada \texttt{D13} (prazo $D_E = 50.000\,\mu\text{s}$)}} \\
+FreeRTOS R1 (normal)   & 32 & 10 & 13,0 & 1,1 & 13 & 14 & 14 & 16 & \textbf{0} \\
+FreeRTOS R2 (aberto)   & 33 & 10 & 11,6 & 1,6 & 11 & 14 & 14 & 15 & \textbf{0} \\
+\textbf{FreeRTOS Total} & \textbf{65} & \textbf{10} & \textbf{12,3} & \textbf{1,5} & \textbf{13} & \textbf{14} & \textbf{15} & \textbf{16} & \textbf{0} \\
+\addlinespace[2pt]
+Superloop R1 (normal)  & 46 & 1 & 832,0 & 4.581,4 & 4 & 4 & 7.897 & 30.232 & 0 \\
+Superloop R2 (aberto)  & 35 & 1 & 3.056,9 & 8.654,2 & 2 & 30.230 & 30.231 & 30.235 & 0 \\
+\textbf{Superloop Total} & \textbf{81} & \textbf{1} & \textbf{1.793,3} & \textbf{6.698,2} & \textbf{3} & \textbf{8.219} & \textbf{30.232} & \textbf{30.235} & \textbf{0} \\
+\midrule
+\multicolumn{10}{l}{\textit{Subconjunto de chegadas durante leitura ultrassônica ativa (\texttt{durante\_eco = 1})}} \\
+FreeRTOS (\texttt{eco=1})  & 2 & 10 & 11,5 & 2,1 & 10 & 10 & 10 & \textbf{13} & \textbf{0} \\
+Superloop (\texttt{eco=1}) & 7 & 7.897 & 20.720,7 & 11.863,0 & 30.230 & 30.232 & 30.232 & \textbf{30.235} & 0 \\
+\midrule
+\multicolumn{10}{l}{\textit{Reação secundária -- Término da mensagem no LCD (meta $D_{E,\text{LCD}} = 100.000\,\mu\text{s}$)}} \\
+FreeRTOS Total (LCD)   & 65 & 42.605 & 71.888,8 & 21.318,3 & 81.425 & 103.223 & 103.515 & 103.884 & 5 \\
+Superloop Total (LCD)  & 81 & 7 & 58.772,6 & 25.339,3 & 77.570 & 77.571 & 107.799 & 107.802 & 2 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Análise da reação primária (LED \texttt{D13}).} No FreeRTOS, o tempo de
+reação apresentou determinismo notável em todas as 65 amostras: mínimo de
+10~$\mu$s, média de \textbf{12,3~$\mu$s}, desvio-padrão de apenas
+\textbf{1,5~$\mu$s} e pior caso observado de \textbf{16~$\mu$s} (0,016~ms ---
+mais de três mil vezes abaixo do prazo $D_E = 50$~ms, com \textbf{0\% de
+violações}). Nos dois eventos que coincidiram exatamente com uma leitura
+ultrassônica em andamento (\texttt{durante\_eco = 1}), \texttt{TaskEntrada}
+preemptou \texttt{TaskSensores} e acionou o LED \texttt{D13} em 10~$\mu$s e
+13~$\mu$s, comprovando a eficácia do escalonamento preemptivo e das seções
+críticas curtas sem E/S.
+
+No \textit{superloop}, quando o veículo chega fora de uma janela de eco, a
+consulta direta em laço fechado é muito rápida (mediana de 3~$\mu$s). Contudo,
+assim que uma chegada coincide com a espera ativa do HC-SR04, o atendimento
+fica bloqueado até a conclusão do eco ou do tempo limite: das 7 chegadas
+ocorridas durante leitura ultrassônica, três sofreram atraso entre 7,90~ms e
+8,22~ms e quatro atingiram integralmente o tempo limite de 30~ms
+(\textbf{30.230 a 30.235~$\mu$s}). Consequentemente, o pior caso observado no
+\textit{superloop} foi \textbf{1.890$\times$ maior} que no FreeRTOS
+(30.235~$\mu$s contra 16~$\mu$s), e o desvio-padrão foi \textbf{4.465$\times$
+superior} (6.698,2~$\mu$s contra 1,5~$\mu$s). Na Rodada~2, o percentil P95 do
+\textit{superloop} saltou para 30,23~ms, enquanto no FreeRTOS permaneceu em
+14~$\mu$s. Vale destacar que o \textit{superloop} não chegou a violar $D_E =
+50$~ms justamente por ser bem estruturado (com verificação da entrada entre os
+dois sensores); entretanto, basta que uma chegada ocorra durante a escrita
+bloqueante das duas linhas do LCD (77,6~ms) ou em um sistema sem verificação
+intermediária entre dois sensores em timeout (60~ms) para que o prazo de 50~ms
+seja ultrapassado no \textit{superloop}, o que jamais ocorre no FreeRTOS.
+
+\textbf{Análise da reação secundária (LCD) e achado sobre soft-I2C.} Os dados
+empíricos revelaram que a escrita de uma linha de 16 caracteres via soft-I2C
+(\texttt{I2C\_HALF\_US = 5~$\mu$s}) consome \textbf{38,8~ms} (77,6~ms para
+atualizar simultaneamente o contador e a mensagem de entrada), acima dos 15~ms
+estimados inicialmente na proposta. Quando apenas a linha inferior muda (por
+exemplo, sucessivas indicações \texttt{LOTADO} com contador em \textit{cache}),
+a escrita cai para $\approx$38,8~ms (ou 7~$\mu$s no \textit{superloop} quando
+ambas as linhas permanecem idênticas). No FreeRTOS, ocorreram 5 excedentes
+leves sobre a meta secundária de 100~ms na Rodada~1 (máximo de 103,88~ms, isto
+é, $+3{,}9$~ms), exatamente nos instantes em que \texttt{TaskSensores}
+(prioridade~3) preemptou \texttt{TaskPainel} (prioridade~2) durante a
+atualização das duas linhas do LCD ($\approx 81{,}4 + 22{,}5$~ms). No
+\textit{superloop}, ocorreram 2 violações de 107,80~ms quando um timeout de
+30,2~ms se somou à escrita das duas linhas (77,6~ms). Esse resultado confirma
+na prática a hierarquia de prioridades: o FreeRTOS protege rigorosamente a
+tarefa crítica \texttt{TaskEntrada} (prioridade~4, sempre $\le 16\,\mu$s),
+enquanto \texttt{TaskPainel} (prioridade~2) cede CPU à aquisição periódica dos
+sensores (prioridade~3).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  % Painel A: E1 LED Max e P95
+  \begin{axis}[
+    name=ax1,
+    width=0.47\textwidth,
+    height=5.5cm,
+    ybar=3pt,
+    ymode=log,
+    log origin=infty,
+    ymin=1, ymax=1500000,
+    enlarge x limits=0.25,
+    bar width=11pt,
+    ylabel={Latência LED entrada ($\mu$s, log)},
+    symbolic x coords={Média, P95 (R2), Máximo},
+    xtick=data,
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize\bfseries},
+    legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=2, draw=none},
+    ymajorgrids=true,
+    grid style={dashed, gray!35},
+    nodes near coords,
+    every node near coord/.append style={font=\tiny, anchor=south, yshift=1pt},
+    point meta=rawy
+  ]
+    \addplot[fill=parkBlue!80, draw=parkBlue] coordinates {(Média,12.3) (P95 (R2),14) (Máximo,16)};
+    \addplot[fill=parkRed!75, draw=parkRed] coordinates {(Média,1793) (P95 (R2),30230) (Máximo,30235)};
+    \draw[dashed, thick, parkAmber] (axis cs:Média,50000) -- (axis cs:Máximo,50000);
+    \node[font=\tiny\bfseries, text=parkAmber, anchor=south west] at (axis cs:Média,110000) {$D_E = 50.000\,\mu$s};
+    \legend{FreeRTOS, Superloop}
+  \end{axis}
+
+  % Painel B: E2 Jitter Max
+  \begin{axis}[
+    at={(ax1.east)}, anchor=west, xshift=1.35cm,
+    width=0.43\textwidth,
+    height=5.5cm,
+    ybar=4pt,
+    ymode=log,
+    log origin=infty,
+    ymin=1, ymax=1500000,
+    enlarge x limits=0.38,
+    bar width=13pt,
+    ylabel={Jitter máx.\ ciclo 300~ms ($\mu$s, log)},
+    symbolic x coords={Rodada 1, Rodada 2},
+    xtick=data,
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize\bfseries},
+    legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=2, draw=none},
+    ymajorgrids=true,
+    grid style={dashed, gray!35},
+    nodes near coords,
+    every node near coord/.append style={font=\tiny, anchor=south, yshift=1pt},
+    point meta=rawy
+  ]
+    \addplot[fill=parkBlue!80, draw=parkBlue] coordinates {(Rodada 1,13) (Rodada 2,13)};
+    \addplot[fill=parkRed!75, draw=parkRed] coordinates {(Rodada 1,73802) (Rodada 2,61891)};
+    \legend{FreeRTOS, Superloop}
+  \end{axis}
+\end{tikzpicture}
+\caption{Comparação em escala logarítmica: (esquerda) latência de reação no LED de entrada em E1 ($1.890\times$ menor no pior caso com FreeRTOS); (direita) \textit{jitter} máximo do ciclo de sensores de 300~ms em E2 ($5.677\times$ menor com FreeRTOS).}
+\label{fig:e1e2_barras}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \begin{axis}[
+    width=0.95\textwidth,
+    height=5.2cm,
+    ymode=log,
+    ymin=0.8, ymax=150000,
+    xmin=0, xmax=34,
+    xlabel={Índice da chegada na Rodada 2 (sensores em espaço aberto)},
+    ylabel={Latência LED entrada ($\mu$s, log)},
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize\bfseries},
+    legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=3, draw=none},
+    ymajorgrids=true,
+    grid style={dashed, gray!35}
+  ]
+    % FreeRTOS R2 (33 amostras: idx 0..32)
+    \addplot[color=parkBlue, mark=*, mark size=1.3pt, thick] coordinates {
+      (0,15)(1,13)(2,10)(3,10)(4,10)(5,12)(6,14)(7,10)(8,10)(9,11)(10,11)
+      (11,13)(12,13)(13,10)(14,10)(15,11)(16,13)(17,10)(18,13)(19,10)(20,11)
+      (21,13)(22,13)(23,10)(24,10)(25,14)(26,14)(27,11)(28,11)(29,13)(30,10)(31,14)(32,11)
+    };
+    % Superloop R2 (35 amostras: idx 0..34)
+    \addplot[color=parkRed, mark=triangle*, mark size=1.6pt, thick] coordinates {
+      (0,4)(1,30235)(2,30230)(3,2)(4,2)(5,2)(6,2)(7,4)(8,3)(9,2)(10,2)
+      (11,2)(12,4)(13,3)(14,2)(15,1)(16,8001)(17,30231)(18,3)(19,3)(20,2)
+      (21,2)(22,2)(23,4)(24,3)(25,2)(26,2)(27,2)(28,1)(29,4)(30,2)(31,4)(32,2)(33,8219)(34,1)
+    };
+    % Linha do prazo D_E = 50 ms
+    \addplot[dashed, thick, parkAmber, domain=0:34] {50000};
+    \legend{{FreeRTOS (R2, máx.\ 15~$\mu$s)}, {Superloop (R2, picos 8,2 e 30,2~ms)}, {Prazo $D_E = 50.000\,\mu$s}}
+  \end{axis}
+\end{tikzpicture}
+\caption{Série temporal das chegadas na Rodada~2: estabilidade sub-20~$\mu$s do FreeRTOS frente aos saltos de 8~ms e 30,2~ms do \textit{superloop} quando chegadas coincidem com ecos/timeouts ultrassônicos.}
+\label{fig:e1_serie}
+\end{figure}
+
+\subsection{Experimento E2: Estabilidade e \textit{Jitter} do Ciclo de Sensores}
+\label{sec:res_e2}
+
+A Tabela~\ref{tab:e2} resume o desempenho temporal do laço periódico de leitura
+das vagas ($T_S = 300$~ms). No FreeRTOS, o uso de \texttt{vTaskDelayUntil()} em
+\texttt{TaskSensores} (prioridade~3) manteve o \textit{jitter} máximo em apenas
+\textbf{13~$\mu$s} (0,004\% do período) ao longo de 1.857 ciclos e 3.714
+leituras ultrassônicas, totalmente imune às atualizações lentas do LCD em
+\texttt{TaskPainel} (prioridade~2). Em contraste, no \textit{superloop}, toda
+vez que uma chegada na entrada dispara a escrita de duas linhas no LCD
+(77,6~ms) ou um ciclo acumula dois tempos limite de eco, o disparo do ciclo
+seguinte atrasa drasticamente, elevando o \textit{jitter} máximo para
+\textbf{73.802~$\mu$s} (73,8~ms, ou 24,6\% do período) --- \textbf{5.677$\times$
+pior} que o FreeRTOS.
+
+\begin{table}[H]
+\centering
+\caption{Resultados do Experimento E2 (estabilidade do ciclo de sensores de 300~ms).}
+\label{tab:e2}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{P{2.5cm} C{1.1cm} C{1.2cm} C{1.1cm} C{1.1cm} C{1.6cm} Y}
+\toprule
+\textbf{Rodada} & \textbf{Ciclos} & \textbf{Leit.\ eco} & \textbf{Timeouts} & \textbf{Preemp.} & \textbf{Jitter máx.} & \textbf{\% do período (300~ms)} \\
+\midrule
+FreeRTOS R1  & 1.331 & 2.662 & 80  & 1 & \textbf{13~$\mu$s} & \textbf{0,004\%} \\
+FreeRTOS R2  & 526   & 1.052 & 18  & 1 & \textbf{13~$\mu$s} & \textbf{0,004\%} \\
+Superloop R1 & 955   & 1.910 & 251 & 0 & 73.802~$\mu$s & 24,60\% \\
+Superloop R2 & 433   & 866   & 438 & 0 & 61.891~$\mu$s & 20,63\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Recálculo da Equação~\ref{eq:prazo} com dados medidos.} Substituindo
+os valores empiricamente observados ($B_{\text{I2C}} = 0$~ms graças ao soft-I2C
+dedicado; $C_{\text{LCD}} = 2 \times 38{,}8 = 77{,}6$~ms; $T_{\text{pausa}} =
+15$~ms) na Equação~\ref{eq:prazo}, obtém-se:
+\begin{align}
+  R_{P,\text{FreeRTOS}} &\le 900 + 60 + 15 + 0 + 77{,}6 + 0{,}013 = \mathbf{1.052{,}6\,\text{ms}} \le 1.200\,\text{ms}, \\
+  R_{P,\text{Superloop}} &\le 900 + 60 + 15 + 0 + 77{,}6 + 73{,}8 = \mathbf{1.126{,}4\,\text{ms}} \le 1.200\,\text{ms}.
+\end{align}
+No FreeRTOS, o prazo $D_P = 1{,}2$~s é satisfeito com margem determinística de
+147,4~ms mesmo no pior caso de dois tempos limite simultâneos e reescrita
+integral das duas linhas do LCD. No \textit{superloop}, o \textit{jitter} de
+73,8~ms reduz a folga pela metade (73,6~ms) e, caso uma chegada na entrada
+reintroduza outra escrita de 77,6~ms no mesmo ciclo, o limite sobe para
+1.204~ms, violando $D_P$.
+
+\subsection{Experimento E3: Concorrência, Reservas e Tolerância a Falhas}
+\label{sec:res_e3}
+
+No ensaio funcional com o FreeRTOS em operação contínua e o aplicativo aberto
+simultaneamente no computador e no celular via Ethernet UDP (\texttt{:5005}):
+
+\begin{enumerate}
+  \item \textbf{Consistência sob chegadas consecutivas:} duas ativações
+    seguidas do sensor IR em menos de 5~s reservaram primeiro a Vaga~1 e depois
+    a Vaga~2, decrementando o contador do LCD e do aplicativo de \texttt{2/2}
+    para \texttt{1/2} e \texttt{0/2}; uma terceira chegada imediata manteve o
+    LED \texttt{D13} apagado e exibiu \texttt{LOTADO}, sem dupla atribuição da
+    mesma vaga (confirmado também nos índices de \texttt{vagaSugerida} =
+    \texttt{0, 1, -1} gravados em E1).
+  \item \textbf{Expiração e liberação de reserva:} ao não ocupar a vaga
+    sugerida, a reserva expirou automaticamente após 20~s, restaurando o
+    contador de vagas livres. Ao ocupar uma vaga livre diferente da reservada,
+    a reserva mais antiga foi liberada de forma consistente.
+  \item \textbf{Falha física de sensor e autorrecuperação:} desconectou-se o
+    condutor \texttt{ECHO} da Vaga~1 (\texttt{D3}) com o sistema em execução.
+    Após 5 leituras consecutivas sem borda de subida em 2~ms ($\approx$1,5~s),
+    a vaga transitou para \texttt{VAGA\_FALHA}: os LEDs verde e vermelho da
+    Vaga~1 passaram a piscar sincronizados, o contador subtraiu a vaga em
+    falha e o aplicativo exibiu o selo \texttt{FALHA SENSOR} sem afetar a
+    Vaga~2 nem a entrada. Ao reconectar o condutor, após 3 leituras válidas
+    ($\approx$0,9~s), a Vaga~1 retornou automaticamente ao estado
+    \texttt{VAGA\_LIVRE}.
+\end{enumerate}
+
+\subsection{Experimento E4: Validação em Campo (Estacionamento Real da UFOP)}
+\label{sec:res_e4}
+
+A validação em ambiente real foi conduzida em um bolsão de estacionamento do
+\textit{campus} Morro do Cruzeiro da UFOP, utilizando dois veículos de passeio
+reais (Chevrolet Celta prata e Honda Civic preto) em duas vagas adjacentes, sob
+iluminação solar direta, com a Intel Galileo Gen~2 executando a compilação de
+campo do FreeRTOS (\texttt{ParkRT\_FreeRTOS\_UFOP.elf}: limiar de ocupação
+$< 100$~cm, liberação $> 120$~cm e atualização simultânea do LCD, LEDs e
+aplicativo \textit{web} via Ethernet UDP). Por restrições físicas do local, não
+foi possível instalar o sensor infravermelho na via de entrada/saída do
+estacionamento, restringindo-se E4 à validação das duas vagas ultrassônicas
+reais (tendo o sensor IR sido validado integralmente na maquete em E1 e E3).
+
+Durante a preparação inicial em campo, observaram-se dois fenômenos físicos
+relevantes: (i) a exposição do módulo infravermelho à luz solar direta causava
+disparos espúrios por radiação infravermelha ambiente, solucionado desabilitando
+o gatilho de entrada na compilação de campo; e (ii) o posicionamento recuado ou
+inclinado dos sensores HC-SR04 sobre suportes improvisados (garrafas PET)
+produzia ecos indesejados na quina do meio-fio e reflexão especular lateral nos
+para-choques curvos durante a aproximação. Após alinhar ambos os transdutores
+na borda frontal do meio-fio em posição vertical, apontando perpendicularmente
+para o centro frontal (placa/para-choque) dos veículos, o sistema operou de
+forma contínua por mais de \textbf{21,8 minutos} (\texttt{t = 1.313,4~s} no log
+Ethernet UDP), registrando \textbf{zero falhas de sensor}
+(\texttt{VAGA\_FALHA}) e \textbf{zero travamentos}.
+
+Foram executadas \textbf{10 manobras completas} (entrada, permanência na vaga e
+saída) em cada uma das duas vagas reais (20 manobras ao todo), totalizando 45
+transições de estado confirmadas no trecho registrado do log
+(\texttt{versao 32} a \texttt{77}). Todas as 20 manobras foram detectadas e
+sinalizadas corretamente no LCD, nos LEDs e no aplicativo \textit{web}, com
+estabilidade total tanto com as duas vagas ocupadas (mais de 3~min contínuos em
+\texttt{[1,1]} sem oscilação) quanto com ambas livres (2~min~45~s contínuos em
+\texttt{[0,0]} sem falsos positivos). A Tabela~\ref{tab:e4} sintetiza o ensaio
+de campo e a Figura~\ref{fig:fotos} apresenta o registro fotográfico do
+protótipo.
+
+\begin{table}[H]
+\centering
+\caption{Resultados do Experimento E4 no estacionamento real do \textit{campus} da UFOP.}
+\label{tab:e4}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{P{3.4cm} C{1.5cm} C{1.5cm} C{1.4cm} Y}
+\toprule
+\textbf{Cenário em campo (UFOP)} & \textbf{Manobras} & \textbf{Acertos} & \textbf{FP / FN} & \textbf{Observações (clima, posicionamento e estabilidade)} \\
+\midrule
+Vaga 1 -- Veículo real (Celta) & 10 & 10 (100\%) & 0 / 0 & Sol pleno; HC-SR04 vertical na borda do meio-fio ($< 100$~cm / $> 120$~cm); 0 falhas. \\
+Vaga 2 -- Veículo real (Civic) & 10 & 10 (100\%) & 0 / 0 & Para-choque curvo exigiu alinhamento perpendicular ao centro frontal; 100\% após ajuste. \\
+Sensor IR na entrada           & -- & --         & --    & Não instalado por restrição física do local (validado em bancada em E1 e E3); desabilitado sob sol pleno. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[c]{0.36\textwidth}
+  \centering
+  \includegraphics[width=\textwidth, height=4.6cm, keepaspectratio]{figuras/fig_maquete.jpg}
+  \\{\scriptsize (a) Maquete: chegada no IR e reserva (\texttt{Vaga 2 livre}).}
+\end{minipage}
+\hfill
+\begin{minipage}[c]{0.31\textwidth}
+  \centering
+  \includegraphics[width=\textwidth, height=4.6cm, keepaspectratio]{figuras/fig_e4_ufop.jpg}
+  \\{\scriptsize (b) Montagem em campo (UFOP).}
+\end{minipage}
+\hfill
+\begin{minipage}[c]{0.29\textwidth}
+  \centering
+  \includegraphics[width=\textwidth, height=4.6cm, keepaspectratio]{figuras/fig_e4_app_ufop.jpg}
+  \\{\scriptsize (c) App móvel (\texttt{0/2 LOTADO}).}
+\end{minipage}
+\caption{Registro fotográfico do protótipo ParkRT: (a) maquete em bancada no instante em que um veículo aciona o sensor IR de entrada com a Vaga~1 ocupada (LED vermelho), reservando a Vaga~2 (LED verde) e exibindo \texttt{Livres: 0/2} / \texttt{Vaga 2 livre} no LCD; (b) montagem física com dois veículos reais no estacionamento da UFOP (E4); e (c) aplicativo \textit{web} no celular recebendo via Ethernet UDP (\texttt{:5005}) o estado \texttt{0/2 ESTACIONAMENTO LOTADO}.}
+\label{fig:fotos}
+\end{figure}
+
+\subsection{Experimento E5: Uso de Memória e Custo do RTOS}
+\label{sec:res_e5}
+
+Embora a Intel Galileo Gen 2 disponha de 256~MB de RAM DDR3, quantificar o
+custo de memória do RTOS é essencial para avaliar a portabilidade do projeto a
+microcontroladores com recursos restritos \cite{alazhari2025}. A
+Tabela~\ref{tab:e5} e a Figura~\ref{fig:e5_mem} apresentam o consumo estático
+(extraído dos binários ELF) e dinâmico (medido após as rodadas E1/E2).
+
+\begin{table}[H]
+\centering
+\caption{Consumo estático e dinâmico de memória (Experimento E5).}
+\label{tab:e5}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{P{4.5cm} C{2.4cm} C{2.4cm} Y}
+\toprule
+\textbf{Métrica de memória} & \textbf{FreeRTOS V11.3.3} & \textbf{Superloop} & \textbf{Diferença / Observação} \\
+\midrule
+Seção \texttt{.text} (código)     & 43.648~B & 26.192~B & $+17.456$~B (núcleo, escalonador e primitivas) \\
+Seção \texttt{.data} (init.)      & 4.096~B  & 4.096~B  & Idêntica (alinhamento de página ELF) \\
+Seção \texttt{.bss} (estática)    & 100.234~B & 38.835~B & $+61.399$~B (inclui \textit{heap} estático de 64~KB) \\
+\textbf{Total estático ELF}       & \textbf{147.978~B} & \textbf{69.123~B} & \textbf{$+78.855$~B} ($0{,}03\%$ de 256~MB) \\
+\midrule
+\textit{Heap} \texttt{heap\_4} consumido (pico) & 22.784~B & 0~B & 42.752~B livres estáveis (zero vazamento) \\
+Pilha real usada (execução)       & 2.664~B (5 tarefas) & 528~B (única) & Entrada 380~B; Sens 284~B; Painel 760~B; App 620~B; Log 620~B \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \begin{axis}[
+    width=0.92\textwidth,
+    height=4.6cm,
+    ybar,
+    bar width=16pt,
+    ymin=0, ymax=165,
+    ylabel={Memória (KB)},
+    symbolic x coords={.text (Código), .bss (Estática), Total ELF, Heap usado, Pilha (pico)},
+    xtick=data,
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize\bfseries},
+    legend style={font=\scriptsize, at={(0.98,0.95)}, anchor=north east},
+    ymajorgrids=true,
+    grid style={dashed, gray!35},
+    nodes near coords,
+    every node near coord/.append style={font=\tiny}
+  ]
+    \addplot[fill=parkBlue!80, draw=parkBlue] coordinates {
+      (.text (Código),42.6) (.bss (Estática),97.9) (Total ELF,144.5) (Heap usado,22.3) (Pilha (pico),2.6)
+    };
+    \addplot[fill=parkRed!75, draw=parkRed] coordinates {
+      (.text (Código),25.6) (.bss (Estática),37.9) (Total ELF,67.5) (Heap usado,0.0) (Pilha (pico),0.5)
+    };
+    \legend{FreeRTOS V11.3.3, Superloop}
+  \end{axis}
+\end{tikzpicture}
+\caption{Comparação do consumo de memória estática e em execução (E5) entre FreeRTOS e \textit{superloop}.}
+\label{fig:e5_mem}
+\end{figure}
+
+Observa-se o compromisso clássico de sistemas embarcados: o FreeRTOS acrescenta
+17,5~KB de código e 22,8~KB de \textit{heap} dinâmico (alocando TCBs, pilhas de
+2.048~B por tarefa, semáforo, \textit{mutex} e fila), dos quais apenas 2.664~B
+de pilha foram efetivamente utilizados no pico real --- comprovando ampla margem
+de segurança contra estouro de pilha (folga mínima de 1.288~B em
+\texttt{TaskPainel}). O valor idêntico entre \texttt{xPortGetFreeHeapSize()} e
+\texttt{xPortGetMinimumEverFreeHeapSize()} (42.752~B) ao final de duas rodadas
+prolongadas comprova ausência completa de vazamento ou fragmentação de memória.
+Nota-se ainda que ambas as versões compartilham ~29~KB de \texttt{.bss} dos
+anéis DMA estáticos do \textit{driver} Ethernet UDP.
+
+\subsection{Síntese Comparativa, Escalabilidade e Ameaças à Validade}
+\label{sec:discussao}
+
+A análise integrada de E1, E2, E3 e E5 demonstra que, para o cenário de duas
+vagas na bancada, um \textit{superloop} bem escrito ainda consegue manter a
+reação no LED abaixo de 50~ms (30,24~ms no pior caso de timeout), porém ao
+custo de \textbf{1.890$\times$ maior latência de pior caso} e
+\textbf{5.677$\times$ maior \textit{jitter} periódico} (73,8~ms). Mais
+importante ainda é o comportamento sob \textbf{escalabilidade}: ao expandir o
+estacionamento para $M$ vagas (ou incorporar comunicação adicional), o tempo de
+bloqueio em um \textit{superloop} cresce com os trechos não interrompíveis,
+enquanto no FreeRTOS a latência de \texttt{TaskEntrada} permanece limitada
+pelas trocas de contexto e pela seção crítica de poucos bytes
+($\approx 16\,\mu$s), independentemente do número de sensores HC-SR04 ou do
+tempo de escrita no LCD.
+
+\textbf{Ameaças à validade e limitações.} Quatro pontos merecem registro
+honesto: (i) o protótipo físico cobre duas vagas, exigindo extrapolação
+analítica para estacionamentos de dezenas de vagas; (ii) o \textit{driver}
+soft-I2C, adotado para resolver o conflito \texttt{0x27} sem solda, consome
+38,8~ms por linha e causou cinco excedentes de até 3,9~ms na meta secundária de
+100~ms do LCD quando preemptado por \texttt{TaskSensores} --- facilmente
+elimináveis reduzindo o meio-ciclo de 5~$\mu$s para 2~$\mu$s ou usando I2C em
+\textit{hardware} após soldar \texttt{A2}; (iii) a telemetria Ethernet UDP
+utiliza \textit{broadcast} local sem criptografia, adequado à rede local do
+laboratório/protótipo, mas exigindo camada de segurança em produção; e (iv) no
+ensaio de campo (E4), o sensor IR de entrada não pôde ser instalado na portaria
+do estacionamento da UFOP por restrições físicas do local (e exigiu
+desabilitação sob sol pleno), restringindo E4 às duas vagas ultrassônicas
+reais, nas quais o alinhamento perpendicular dos sensores foi essencial para
+evitar reflexão especular nos para-choques curvos.
+
+% =====================================================================
+\section{Conclusões e Trabalhos Futuros}
+\label{sec:conclusao}
+
+Este trabalho projetou, implementou e avaliou empiricamente o \textbf{ParkRT},
+um sistema de orientação de vagas de estacionamento em tempo real no modelo de
+\textit{shopping} executado em modo \textit{bare-metal} na placa Intel Galileo
+Gen 2 com FreeRTOS V11.3.3. Superaram-se desafios práticos reais da plataforma
+--- incluindo a resolução sem solda do conflito I2C \texttt{0x27}, a correção
+de dois defeitos da BSP Intel de 2015 e o desenvolvimento de um \textit{driver}
+Ethernet UDP \textit{bare-metal} integrado a um aplicativo \textit{web}/celular
+sem necessidade de cabo FTDI.
+
+Os experimentos de bancada (146 chegadas reais e 3.245 ciclos de sensores)
+quantificaram com rigor o valor do RTOS frente a um \textit{superloop}
+equivalente no mesmo \textit{hardware}: o FreeRTOS reduziu o pior tempo de
+reação na entrada de 30,24~ms para \textbf{16~$\mu$s} (ganho de
+\textbf{1.890$\times$}), manteve \textbf{zero violações} do prazo $D_E =
+50$~ms mesmo sob preempção durante ecos ultrassônicos, derrubou o
+\textit{jitter} do ciclo de sensores de 73,80~ms para \textbf{13~$\mu$s}
+(ganho de \textbf{5.677$\times$}) e satisfez o prazo do painel ($R_P \le
+1.052{,}6\,\text{ms} \le 1{,}2$~s), com sobrecarga estática de 78,9~KB e uso
+estável de memória sem vazamentos. A detecção de falha física de sensor e sua
+recuperação automática (E3) foram igualmente validadas, assim como o ensaio de
+campo no estacionamento real da UFOP (E4), com 100\% de acerto nas 20 manobras
+de dois veículos reais ao longo de mais de 21,8 minutos contínuos sem
+travamentos ou falhas.
+
+Como trabalhos futuros, destacam-se: (i) a proteção óptica e encapsulamento
+mecânico dos sensores (incluindo sensores ultrassônicos à prova d'água
+JSN-SR04T e barreira infravermelha modulada) para operação permanente ao ar
+livre sob sol e chuva; (ii) a otimização da temporização do barramento soft-I2C
+para reduzir o tempo de escrita do LCD abaixo de 20~ms e zerar excedentes na
+meta secundária de 100~ms; (iii) a expansão para múltiplas vagas usando
+multiplexadores ultrassônicos ou nós sensores distribuídos comunicando-se via
+rede local com autenticação; e (iv) a integração de histórico estatístico de
+ocupação para estimativa de lotação por faixa horária nos \textit{campi} da
+UFOP.
+
+\clearpage
+\bibliographystyle{sbc}
+\bibliography{referencias}
+
+\end{document}

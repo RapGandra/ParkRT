@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>ParkRT — Monitor de Vagas em Tempo Real</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --card: #111c32;
+      --card-2: #172542;
+      --border: #233554;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --green-bg: rgba(34, 197, 94, 0.14);
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.15);
+      --gray: #64748b;
+      --gray-bg: rgba(100, 116, 139, 0.16);
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #13213c 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 16px;
+      display: flex;
+      justify-content: center;
+    }
+    .app { width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 14px; }
+
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 14px 16px; border-radius: 16px;
+      background: var(--card); border: 1px solid var(--border);
+    }
+    .brand h1 { font-size: 1.25rem; font-weight: 800; letter-spacing: 0.4px; }
+    .brand p { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .conn-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      font-size: 0.78rem; font-weight: 600;
+      padding: 6px 11px; border-radius: 999px;
+      background: var(--gray-bg); color: var(--muted); border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .conn-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--gray); }
+    .conn-pill.ok { background: var(--green-bg); color: #86efac; border-color: rgba(34,197,94,0.4); }
+    .conn-pill.ok .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .conn-pill.warn { background: var(--amber-bg); color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+    .conn-pill.warn .dot { background: var(--amber); }
+
+    /* Placar principal estilo painel de shopping */
+    .scoreboard {
+      padding: 20px 18px; border-radius: 18px; text-align: center;
+      background: linear-gradient(145deg, var(--card-2), var(--card));
+      border: 1px solid var(--border);
+      transition: border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+    .scoreboard.has-free { border-color: rgba(34,197,94,0.55); box-shadow: 0 0 24px rgba(34,197,94,0.12); }
+    .scoreboard.full     { border-color: rgba(239,68,68,0.6);   box-shadow: 0 0 24px rgba(239,68,68,0.14); }
+    .score-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 1.4px; color: var(--muted); font-weight: 700; }
+    .score-num { font-size: 3.1rem; font-weight: 900; line-height: 1.05; margin: 6px 0; font-variant-numeric: tabular-nums; }
+    .scoreboard.has-free .score-num { color: var(--green); }
+    .scoreboard.full     .score-num { color: var(--red); }
+    .score-sub { font-size: 0.92rem; font-weight: 600; color: var(--text); }
+    .score-meta { margin-top: 8px; font-size: 0.74rem; color: var(--muted); font-family: ui-monospace, monospace; }
+
+    /* Banner de entrada (quando carro passa no sensor IR) */
+    .entrance-banner {
+      display: none; padding: 12px 14px; border-radius: 14px;
+      font-size: 0.9rem; font-weight: 700; text-align: center;
+      border: 1px solid var(--border);
+      animation: fadeIn 0.2s ease;
+    }
+    .entrance-banner.show { display: block; }
+    .entrance-banner.ok   { background: var(--green-bg); color: #86efac; border-color: rgba(34,197,94,0.5); }
+    .entrance-banner.full { background: var(--red-bg);   color: #fca5a5; border-color: rgba(239,68,68,0.5); }
+
+    /* Grid das 2 vagas */
+    .spots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    .spot {
+      position: relative; padding: 18px 14px; border-radius: 16px;
+      background: var(--card); border: 2px solid var(--border);
+      display: flex; flex-direction: column; align-items: center; gap: 10px;
+      transition: all 0.25s ease;
+    }
+    .spot-title { font-size: 0.85rem; font-weight: 700; color: var(--muted); letter-spacing: 0.8px; text-transform: uppercase; }
+    .led-bulb {
+      width: 16px; height: 16px; border-radius: 50%;
+      position: absolute; top: 14px; right: 14px;
+      background: var(--gray);
+    }
+    .car-icon { width: 64px; height: 64px; transition: transform 0.25s ease, opacity 0.25s ease; }
+    .spot-badge {
+      font-size: 0.85rem; font-weight: 800; letter-spacing: 0.8px;
+      padding: 5px 12px; border-radius: 999px;
+    }
+
+    .spot.livre { border-color: rgba(34,197,94,0.65); background: linear-gradient(180deg, rgba(34,197,94,0.10), var(--card)); }
+    .spot.livre .led-bulb { background: var(--green); box-shadow: 0 0 12px var(--green); }
+    .spot.livre .spot-badge { background: var(--green-bg); color: #86efac; }
+    .spot.livre .car-icon { opacity: 0.22; transform: scale(0.92); }
+
+    .spot.ocupada { border-color: rgba(239,68,68,0.7); background: linear-gradient(180deg, rgba(239,68,68,0.12), var(--card)); }
+    .spot.ocupada .led-bulb { background: var(--red); box-shadow: 0 0 12px var(--red); }
+    .spot.ocupada .spot-badge { background: var(--red-bg); color: #fca5a5; }
+    .spot.ocupada .car-icon { opacity: 1; transform: scale(1.03); }
+
+    .spot.reservada { border-color: rgba(245,158,11,0.75); background: linear-gradient(180deg, rgba(245,158,11,0.12), var(--card)); }
+    .spot.reservada .led-bulb { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+    .spot.reservada .spot-badge { background: var(--amber-bg); color: #fcd34d; }
+    .spot.reservada .car-icon { opacity: 0.55; }
+
+    .spot.falha { border-color: rgba(148,163,184,0.6); }
+    .spot.falha .led-bulb { background: var(--amber); animation: blink 0.6s infinite; }
+    .spot.falha .spot-badge { background: var(--gray-bg); color: #cbd5e1; }
+    .spot.falha .car-icon { opacity: 0.2; }
+
+    /* Controles de conexao */
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 8px;
+      padding: 12px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--border);
+    }
+    button {
+      flex: 1 1 auto; min-width: 130px;
+      padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--card-2);
+      color: var(--text); font-size: 0.84rem; font-weight: 700;
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.primary:hover { background: #0369a1; }
+    button.danger { background: rgba(239,68,68,0.18); border-color: rgba(239,68,68,0.5); color: #fca5a5; }
+
+    /* Log de eventos */
+    .log-card {
+      padding: 12px 14px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--border);
+    }
+    .log-card h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin-bottom: 8px; }
+    .log-list {
+      list-style: none; max-height: 150px; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 5px;
+      font-family: ui-monospace, monospace; font-size: 0.76rem;
+    }
+    .log-list li {
+      padding: 5px 8px; border-radius: 6px;
+      background: rgba(15, 23, 42, 0.55); color: #cbd5e1;
+      border-left: 3px solid var(--accent);
+    }
+    .log-list li.empty { border-left-color: var(--border); color: var(--muted); }
+
+    footer { text-align: center; font-size: 0.72rem; color: var(--muted); padding: 4px 0 12px; }
+
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.15} }
+    @keyframes fadeIn { from{opacity:0;transform:translateY(-4px)} to{opacity:1;transform:none} }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <h1>ParkRT</h1>
+        <p>Intel Galileo Gen 2 • Estacionamento em Tempo Real</p>
+      </div>
+      <div id="connPill" class="conn-pill">
+        <span class="dot"></span>
+        <span id="connText">Desconectado</span>
+      </div>
+    </header>
+
+    <section id="scoreboard" class="scoreboard has-free">
+      <div class="score-label">Vagas Disponíveis</div>
+      <div id="scoreNum" class="score-num">-- / 2</div>
+      <div id="scoreSub" class="score-sub">Aguardando dados da Galileo...</div>
+      <div id="scoreMeta" class="score-meta">versão: -- • atualização: --</div>
+    </section>
+
+    <div id="entranceBanner" class="entrance-banner"></div>
+
+    <section class="spots" id="spotsGrid">
+      <!-- Vaga 1 -->
+      <article id="spot0" class="spot livre">
+        <span class="led-bulb"></span>
+        <div class="spot-title">Vaga 1</div>
+        <svg class="car-icon" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M14 36L18 22C19 19 21.5 17 24.5 17H39.5C42.5 17 45 19 46 22L50 36" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
+          <rect x="10" y="34" width="44" height="14" rx="5" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="3.2"/>
+          <circle cx="19" cy="48" r="4.5" fill="currentColor"/>
+          <circle cx="45" cy="48" r="4.5" fill="currentColor"/>
+          <rect x="18" y="38" width="6" height="3.5" rx="1.5" fill="currentColor"/>
+          <rect x="40" y="38" width="6" height="3.5" rx="1.5" fill="currentColor"/>
+        </svg>
+        <div id="badge0" class="spot-badge">AGUARDANDO</div>
+      </article>
+
+      <!-- Vaga 2 -->
+      <article id="spot1" class="spot livre">
+        <span class="led-bulb"></span>
+        <div class="spot-title">Vaga 2</div>
+        <svg class="car-icon" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M14 36L18 22C19 19 21.5 17 24.5 17H39.5C42.5 17 45 19 46 22L50 36" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
+          <rect x="10" y="34" width="44" height="14" rx="5" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="3.2"/>
+          <circle cx="19" cy="48" r="4.5" fill="currentColor"/>
+          <circle cx="45" cy="48" r="4.5" fill="currentColor"/>
+          <rect x="18" y="38" width="6" height="3.5" rx="1.5" fill="currentColor"/>
+          <rect x="40" y="38" width="6" height="3.5" rx="1.5" fill="currentColor"/>
+        </svg>
+        <div id="badge1" class="spot-badge">AGUARDANDO</div>
+      </article>
+    </section>
+
+    <section class="controls">
+      <button id="btnWebSerial" class="primary">Conectar Serial (PC)</button>
+      <button id="btnDemo">Modo Demonstração</button>
+    </section>
+
+    <section class="log-card">
+      <h2>Eventos Recentes</h2>
+      <ul id="logList" class="log-list">
+        <li class="empty">Nenhum evento recebido ainda.</li>
+      </ul>
+    </section>
+
+    <footer>ParkRT • BCC722 Programação de Sistemas em Tempo Real • DECAT/UFOP</footer>
+  </div>
+
+  <script>
+    const els = {
+      connPill: document.getElementById('connPill'),
+      connText: document.getElementById('connText'),
+      scoreboard: document.getElementById('scoreboard'),
+      scoreNum: document.getElementById('scoreNum'),
+      scoreSub: document.getElementById('scoreSub'),
+      scoreMeta: document.getElementById('scoreMeta'),
+      entranceBanner: document.getElementById('entranceBanner'),
+      logList: document.getElementById('logList'),
+      btnWebSerial: document.getElementById('btnWebSerial'),
+      btnDemo: document.getElementById('btnDemo'),
+      spots: [document.getElementById('spot0'), document.getElementById('spot1')],
+      badges: [document.getElementById('badge0'), document.getElementById('badge1')]
+    };
+
+    let bannerTimer = null;
+    let demoTimer = null;
+    let serialPort = null;
+    let serialReader = null;
+    let lastStateKey = '';
+    const logs = [];
+
+    function horaAgora() {
+      return new Date().toLocaleTimeString('pt-BR', { hour12: false });
+    }
+
+    function addLog(msg) {
+      logs.unshift(`[${horaAgora()}] ${msg}`);
+      if (logs.length > 20) logs.pop();
+      els.logList.innerHTML = logs.map(l => `<li>${l.replace(/</g, '&lt;')}</li>`).join('');
+    }
+
+    function setConnection(status, label) {
+      els.connPill.className = 'conn-pill' + (status ? ' ' + status : '');
+      els.connText.textContent = label;
+    }
+
+    function showEntrance(text) {
+      const isFull = /LOTADO/i.test(text);
+      els.entranceBanner.textContent = isFull ? 'Entrada: ESTACIONAMENTO LOTADO' : `Entrada: ${text}`;
+      els.entranceBanner.className = 'entrance-banner show ' + (isFull ? 'full' : 'ok');
+      clearTimeout(bannerTimer);
+      bannerTimer = setTimeout(() => els.entranceBanner.classList.remove('show'), 4500);
+    }
+
+    function renderState(data) {
+      if (!data || !Array.isArray(data.v)) return;
+      const total = data.v.length;
+      const livres = typeof data.livres === 'number' ? data.livres : 0;
+
+      els.scoreNum.textContent = `${livres} / ${total}`;
+      if (livres > 0) {
+        els.scoreboard.className = 'scoreboard has-free';
+        els.scoreSub.textContent = livres === 1 ? '1 vaga disponível agora' : `${livres} vagas disponíveis agora`;
+      } else {
+        els.scoreboard.className = 'scoreboard full';
+        els.scoreSub.textContent = 'ESTACIONAMENTO LOTADO';
+      }
+      els.scoreMeta.textContent = `versão: ${data.versao ?? 0} • t=${data.t ?? 0} ms • ${horaAgora()}`;
+
+      for (let i = 0; i < Math.min(2, total); i++) {
+        const v = data.v[i];
+        const r = (Array.isArray(data.r) && data.r[i]) ? 1 : 0;
+        let cls = 'livre', label = 'LIVRE';
+        if (v === 2)      { cls = 'falha';     label = 'FALHA SENSOR'; }
+        else if (v === 1) { cls = 'ocupada';   label = 'OCUPADA'; }
+        else if (r === 1) { cls = 'reservada'; label = 'RESERVADA'; }
+        els.spots[i].className = `spot ${cls}`;
+        els.badges[i].textContent = label;
+      }
+
+      const key = JSON.stringify({ v: data.v, r: data.r, l: livres });
+      if (key !== lastStateKey) {
+        lastStateKey = key;
+        addLog(`Estado: V1=${els.badges[0].textContent}, V2=${els.badges[1].textContent} (Livres: ${livres}/${total})`);
+      }
+    }
+
+    function processSerialLine(line) {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          const obj = JSON.parse(trimmed);
+          renderState(obj);
+        } catch (_) {}
+      } else if (trimmed.includes('ENTRADA:')) {
+        const idx = trimmed.indexOf('ENTRADA:');
+        const msg = trimmed.slice(idx + 8).split('versao=')[0].trim();
+        showEntrance(msg);
+        addLog(`Entrada -> ${msg}`);
+      }
+    }
+
+    // ==================== 1. Modo Servidor Local (Celular + PC via Wi-Fi) ====================
+    let lastServerEventCount = 0;
+    async function pollServer() {
+      if (serialPort || demoTimer) return;
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const payload = await res.json();
+        if (payload.connected) {
+          setConnection('ok', payload.port || 'Conectado');
+        } else {
+          setConnection('warn', payload.error || 'Aguardando placa...');
+        }
+        if (payload.state) renderState(payload.state);
+        if (Array.isArray(payload.events) && payload.events.length > lastServerEventCount) {
+          const novo = payload.events[0];
+          if (novo && novo.includes('ENTRADA:')) {
+            const msg = novo.split('ENTRADA:')[1].split('versao=')[0].trim();
+            showEntrance(msg);
+            addLog(`Entrada -> ${msg}`);
+          }
+          lastServerEventCount = payload.events.length;
+        }
+      } catch (_) {
+        // Se aberto como arquivo local (file://), o polling falha silenciosamente
+      }
+    }
+
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      setConnection('warn', 'Conectando ao servidor...');
+      pollServer();
+      setInterval(pollServer, 400);
+    }
+
+    // ==================== 2. Web Serial API (direto no Chrome/Edge no PC) ====================
+    if (!('serial' in navigator)) {
+      els.btnWebSerial.style.display = 'none';
+    }
+
+    els.btnWebSerial.addEventListener('click', async () => {
+      if (serialPort) {
+        try { await serialReader?.cancel(); await serialPort.close(); } catch (_) {}
+        serialPort = null; serialReader = null;
+        els.btnWebSerial.textContent = 'Conectar Serial (PC)';
+        els.btnWebSerial.className = 'primary';
+        setConnection('', 'Desconectado');
+        return;
+      }
+      stopDemo();
+      try {
+        serialPort = await navigator.serial.requestPort();
+        await serialPort.open({ baudRate: 115200 });
+        setConnection('ok', 'Web Serial (115200)');
+        els.btnWebSerial.textContent = 'Desconectar Serial';
+        els.btnWebSerial.className = 'danger';
+        addLog('Conectado direto via Web Serial (115200 baud).');
+
+        const decoder = new TextDecoderStream();
+        serialPort.readable.pipeTo(decoder.writable);
+        serialReader = decoder.readable.getReader();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await serialReader.read();
+          if (done) break;
+          buffer += value;
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop();
+          for (const l of lines) processSerialLine(l);
+        }
+      } catch (err) {
+        if (err.name !== 'NotFoundError') {
+          addLog('Erro Serial: ' + err.message);
+          setConnection('warn', 'Erro ao abrir porta');
+        }
+        serialPort = null;
+      }
+    });
+
+    // ==================== 3. Modo Demonstracao (sem placa) ====================
+    const demoFrames = [
+      { v: [0, 0], r: [0, 0], livres: 2, msg: null },
+      { v: [0, 0], r: [1, 0], livres: 1, msg: 'Vaga 1 livre' },
+      { v: [1, 0], r: [0, 0], livres: 1, msg: null },
+      { v: [1, 0], r: [0, 1], livres: 0, msg: 'Vaga 2 livre' },
+      { v: [1, 1], r: [0, 0], livres: 0, msg: 'LOTADO' },
+      { v: [0, 1], r: [0, 0], livres: 1, msg: null }
+    ];
+    let demoStep = 0;
+
+    function stopDemo() {
+      if (demoTimer) {
+        clearInterval(demoTimer);
+        demoTimer = null;
+        els.btnDemo.textContent = 'Modo Demonstração';
+        els.btnDemo.className = '';
+      }
+    }
+
+    els.btnDemo.addEventListener('click', () => {
+      if (demoTimer) {
+        stopDemo();
+        setConnection('', 'Desconectado');
+        return;
+      }
+      setConnection('warn', 'Modo Demonstração');
+      els.btnDemo.textContent = 'Parar Demonstração';
+      els.btnDemo.className = 'danger';
+      demoStep = 0;
+      const tick = () => {
+        const f = demoFrames[demoStep % demoFrames.length];
+        demoStep++;
+        renderState({ t: demoStep * 2500, v: f.v, r: f.r, livres: f.livres, versao: demoStep });
+        if (f.msg) showEntrance(f.msg);
+      };
+      tick();
+      demoTimer = setInterval(tick, 2500);
+    });
+  </script>
+</body>
+</html>

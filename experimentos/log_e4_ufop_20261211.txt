@@ -1,0 +1,53 @@
+# Log real coletado em campo no estacionamento da UFOP (Experimento E4)
+# Data: 11/12/2026 | Firmware: ParkRT_FreeRTOS_UFOP.elf (modo real: ocupa < 100 cm, libera > 120 cm)
+# Veiculos: 2 carros reais (Chevrolet Celta prata + Honda Civic preto)
+# Duracao total da execucao continua: > 21,8 minutos (t = 627,9 s ate 1313,4 s neste trecho), 0 falhas de sensor, 45 transicoes confirmadas (versao 32 -> 77)
+[ETH JSON] {"t":627985,"v":[1,1],"r":[0,0],"livres":0,"versao":32}
+[ETH JSON] {"t":805970,"v":[1,1],"r":[0,0],"livres":0,"versao":32}
+[ETH JSON] {"t":806974,"v":[1,0],"r":[0,0],"livres":1,"versao":33}
+[ETH JSON] {"t":945006,"v":[1,0],"r":[0,0],"livres":1,"versao":33}
+[ETH JSON] {"t":946010,"v":[1,1],"r":[0,0],"livres":0,"versao":34}
+[ETH JSON] {"t":954057,"v":[0,1],"r":[0,0],"livres":1,"versao":35}
+[ETH JSON] {"t":972161,"v":[0,0],"r":[0,0],"livres":2,"versao":36}
+[ETH JSON] {"t":1136714,"v":[0,0],"r":[0,0],"livres":2,"versao":36}
+[ETH JSON] {"t":1137749,"v":[0,1],"r":[0,0],"livres":1,"versao":37}
+[ETH JSON] {"t":1140761,"v":[0,0],"r":[0,0],"livres":2,"versao":38}
+[ETH JSON] {"t":1142848,"v":[1,0],"r":[0,0],"livres":1,"versao":39}
+[ETH JSON] {"t":1148900,"v":[0,0],"r":[0,0],"livres":2,"versao":40}
+[ETH JSON] {"t":1156008,"v":[1,0],"r":[0,0],"livres":1,"versao":41}
+[ETH JSON] {"t":1158017,"v":[0,0],"r":[0,0],"livres":2,"versao":42}
+[ETH JSON] {"t":1161069,"v":[1,0],"r":[0,0],"livres":1,"versao":43}
+[ETH JSON] {"t":1167136,"v":[0,0],"r":[0,0],"livres":2,"versao":44}
+[ETH JSON] {"t":1170169,"v":[1,0],"r":[0,0],"livres":1,"versao":45}
+[ETH JSON] {"t":1171173,"v":[0,0],"r":[0,0],"livres":2,"versao":46}
+[ETH JSON] {"t":1217619,"v":[1,0],"r":[0,0],"livres":1,"versao":47}
+[ETH JSON] {"t":1221659,"v":[1,1],"r":[0,0],"livres":0,"versao":48}
+[ETH JSON] {"t":1224672,"v":[1,0],"r":[0,0],"livres":1,"versao":49}
+[ETH JSON] {"t":1229692,"v":[0,0],"r":[0,0],"livres":2,"versao":50}
+[ETH JSON] {"t":1231700,"v":[0,1],"r":[0,0],"livres":1,"versao":51}
+[ETH JSON] {"t":1232704,"v":[0,0],"r":[0,0],"livres":2,"versao":52}
+[ETH JSON] {"t":1234712,"v":[0,1],"r":[0,0],"livres":1,"versao":53}
+[ETH JSON] {"t":1241817,"v":[1,1],"r":[0,0],"livres":0,"versao":54}
+[ETH JSON] {"t":1245833,"v":[1,0],"r":[0,0],"livres":1,"versao":55}
+[ETH JSON] {"t":1251883,"v":[0,0],"r":[0,0],"livres":2,"versao":56}
+[ETH JSON] {"t":1253896,"v":[0,1],"r":[0,0],"livres":1,"versao":57}
+[ETH JSON] {"t":1259951,"v":[1,1],"r":[0,0],"livres":0,"versao":58}
+[ETH JSON] {"t":1262963,"v":[1,0],"r":[0,0],"livres":1,"versao":59}
+[ETH JSON] {"t":1267998,"v":[0,0],"r":[0,0],"livres":2,"versao":60}
+[ETH JSON] {"t":1270049,"v":[0,1],"r":[0,0],"livres":1,"versao":61}
+[ETH JSON] {"t":1272057,"v":[0,0],"r":[0,0],"livres":2,"versao":62}
+[ETH JSON] {"t":1274068,"v":[0,1],"r":[0,0],"livres":1,"versao":63}
+[ETH JSON] {"t":1275079,"v":[0,0],"r":[0,0],"livres":2,"versao":64}
+[ETH JSON] {"t":1276083,"v":[1,0],"r":[0,0],"livres":1,"versao":65}
+[ETH JSON] {"t":1277087,"v":[1,1],"r":[0,0],"livres":0,"versao":66}
+[ETH JSON] {"t":1280099,"v":[1,0],"r":[0,0],"livres":1,"versao":67}
+[ETH JSON] {"t":1281103,"v":[1,1],"r":[0,0],"livres":0,"versao":68}
+[ETH JSON] {"t":1282107,"v":[1,0],"r":[0,0],"livres":1,"versao":69}
+[ETH JSON] {"t":1283111,"v":[0,0],"r":[0,0],"livres":2,"versao":70}
+[ETH JSON] {"t":1290171,"v":[0,1],"r":[0,0],"livres":1,"versao":71}
+[ETH JSON] {"t":1292178,"v":[1,1],"r":[0,0],"livres":0,"versao":72}
+[ETH JSON] {"t":1299206,"v":[0,0],"r":[0,0],"livres":2,"versao":74}
+[ETH JSON] {"t":1305277,"v":[1,0],"r":[0,0],"livres":1,"versao":75}
+[ETH JSON] {"t":1309324,"v":[0,0],"r":[0,0],"livres":2,"versao":76}
+[ETH JSON] {"t":1311389,"v":[0,1],"r":[0,0],"livres":1,"versao":77}
+[ETH JSON] {"t":1313438,"v":[0,1],"r":[0,0],"livres":1,"versao":77}

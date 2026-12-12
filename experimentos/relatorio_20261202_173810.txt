@@ -1,0 +1,13 @@
+﻿================ RELATORIO PARKRT ================
+Versao: FreeRTOS | Amostras E1: 1
+LED Entrada (D_E=50ms): max=17 us | media=17 us | viol=0
+LCD Entrada (100ms)   : max=105413 us | media=105413 us | viol=1
+LCD escrita 1 linha   : ult=38814 us | max=62795 us
+E2 Sensores: ciclos=203 | maxJitter=13 us | ecoTotal=406 | preemp=0 | timeout=14
+CSV: idx,led_us,lcd_us,versao,vaga,durante_eco,sensor,timeout
+0,17,105413,0,0,0,1,0
+==================================================
+--- E5 MEMORIA (FreeRTOS / heap_4) ---
+Heap livre atual : 42752 bytes | Minimo ja observado: 42752 bytes
+Menor folga pilha (bytes): Entrada=1668 Sens=1764 Painel=1288 App=1428 Log=1428
+--------------------------------------

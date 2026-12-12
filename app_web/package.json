@@ -1,0 +1,12 @@
+{
+  "name": "parkrt-web-app",
+  "version": "1.0.0",
+  "description": "Aplicativo web em JavaScript + ponte serial do ParkRT (Intel Galileo Gen 2)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js COM3"
+  },
+  "dependencies": {
+    "serialport": "^12.0.0"
+  }
+}
