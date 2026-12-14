@@ -1,8 +1,8 @@
 # ParkRT — Monitoramento de Vagas de Estacionamento em Tempo Real
 
-Protótipo de orientação de vagas no modelo de *shopping* (sem cancela mecânica) desenvolvido na disciplina **BCC722 — Programação de Sistemas de Tempo Real** ( DECOM / UFOP) sobre a placa **Intel Galileo Gen 2** (`Quark X1000` @ 400 MHz) executando **FreeRTOS V11.3.3 *bare-metal*** (carregado via GRUB em microSD), com comparação empírica justa frente a um laço sequencial (*superloop*) equivalente.
+Protótipo de orientação de vagas no modelo de *shopping* (sem cancela mecânica) desenvolvido na disciplina **BCC722 — Programação de Sistemas de Tempo Real** (DECOM / UFOP) sobre a placa **Intel Galileo Gen 2** (`Quark X1000` @ 400 MHz) executando **FreeRTOS V11.3.3 *bare-metal*** (carregado via GRUB em microSD), com comparação empírica justa frente a um laço sequencial (*superloop*) equivalente.
 
-> **Vídeo demonstrativo (YouTube, ≤ 3 min):** `[INSERIR LINK DO YOUTUBE]`
+> **Vídeo demonstrativo (YouTube, ≤ 3 min):** https://www.youtube.com/watch?v=paqBRvxMJ24
 
 ---
 
